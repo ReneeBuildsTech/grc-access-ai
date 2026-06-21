@@ -1,0 +1,163 @@
+import os, re, sqlite3, boto3, json, logging
+from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dotenv import load_dotenv
+from keycloak import KeycloakAdmin
+
+load_dotenv('/home/user/grc-access-cert/.env')
+
+LOG      = logging.getLogger(__name__)
+logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+
+DB_PATH  = os.getenv('DB_PATH')
+KC_URL   = os.getenv('KC_URL')
+KC_REALM = os.getenv('KC_REALM')
+KC_ADMIN = os.getenv('KC_ADMIN_USER')
+KC_PASS  = os.getenv('KC_ADMIN_PASSWORD')
+KC_CA    = os.getenv('KC_CA_CERT')
+MODEL_ID = os.getenv('BEDROCK_MODEL_ID')
+SNS_ARN  = os.getenv('SNS_TOPIC_ARN')
+
+bedrock  = boto3.client('bedrock-runtime', region_name=os.getenv('AWS_REGION'))
+sns      = boto3.client('sns',             region_name=os.getenv('AWS_REGION'))
+
+def _get_kc_admin():
+    return KeycloakAdmin(
+        server_url=KC_URL, username=KC_ADMIN, password=KC_PASS,
+        realm_name=KC_REALM, user_realm_name='master', verify=KC_CA
+    )
+
+def _sanitize_input(text: str) -> str:
+    patterns = [r'ignore previous', r'system:', r'<script', r'\\x[0-9a-fA-F]{2}']
+    for pat in patterns:
+        text = re.sub(pat, '', text, flags=re.IGNORECASE)
+    return text.strip()
+
+def _parse_recommendation(text: str) -> str:
+    match = re.search(r'\b(CERTIFY|REVOKE)\b', text, re.IGNORECASE)
+    if not match:
+        return 'REVOKE'
+    pre = text[:match.start()].split()[-4:]
+    if any(w.lower() in ('not', 'never', 'cannot', 'do') for w in pre):
+        return 'REVOKE'
+    return match.group(1).upper()
+
+def _truncate_at_sentence(text: str, max_chars: int = 500) -> tuple[str, bool]:
+    if len(text) <= max_chars:
+        return text, False
+    truncated = text[:max_chars]
+    last_period = truncated.rfind('.')
+    if last_period > 0:
+        truncated = truncated[:last_period + 1]
+    return truncated + ' [TRUNCATED]', True
+
+def get_users_with_mfa_status() -> list[dict]:
+    kc = _get_kc_admin()
+    users = kc.get_users({})
+    records = []
+    for u in users:
+        uid      = u['id']
+        username = _sanitize_input(u.get('username', ''))
+        roles    = [r['name'] for r in kc.get_realm_roles_of_user(uid)]
+        creds    = kc.get_credentials(uid)
+        mfa_ok   = any(c.get('type') == 'otp' for c in creds)
+        pending  = 'CONFIGURE_TOTP' in u.get('requiredActions', [])
+        mfa_status = 'ENROLLED' if mfa_ok else ('PENDING_ENROLLMENT' if pending else 'NOT_CONFIGURED')
+        records.append({'username': username, 'roles': roles, 'mfa_status': mfa_status})
+    return records
+
+def _call_bedrock(record: dict) -> dict:
+    username = record['username']
+    roles    = ', '.join(record['roles'])
+    mfa      = record['mfa_status']
+
+    prompt = f"""<compliance_context>
+You are a PCI DSS Req 8.4.2 access certification advisor.
+Evaluate the identity record below and issue a certification decision.
+Respond with CERTIFY or REVOKE followed by a one-paragraph rationale.
+Reference specific PCI DSS Req 8.4.2 MFA requirements in your rationale.
+</compliance_context>
+
+Identity Record:
+- Username: {username}
+- Assigned Roles: {roles}
+- MFA Status: {mfa}
+
+Decision: [CERTIFY or REVOKE]
+Rationale:"""
+
+    try:
+        resp = bedrock.invoke_model(
+            modelId=MODEL_ID, contentType='application/json', accept='application/json',
+            body=json.dumps({
+                'anthropic_version': 'bedrock-2023-05-31',
+                'max_tokens': 1000,
+                'messages': [{'role': 'user', 'content': prompt}]
+            })
+        )
+        body    = json.loads(resp['body'].read())
+        content = body.get('content', [])
+        if not isinstance(content, list) or not content:
+            raise ValueError('Unexpected Bedrock response schema')
+        text      = content[0].get('text', '') if isinstance(content[0], dict) else ''
+        decision  = _parse_recommendation(text)
+        rationale, truncated = _truncate_at_sentence(text)
+        return {**record, 'ai_recommendation': rationale, 'ai_decision': decision, 'truncated': truncated}
+    except Exception as e:
+        LOG.error(f'Bedrock call failed for {username}: {e}')
+        return {**record, 'ai_recommendation': 'Bedrock inference failed.', 'ai_decision': 'REVOKE', 'truncated': False}
+
+def launch_campaign(campaign_name: str) -> int:
+    LOG.info(f'Launching campaign: {campaign_name}')
+    records = get_users_with_mfa_status()
+    if not records:
+        raise RuntimeError('No users returned from Keycloak.')
+
+    conn = sqlite3.connect(DB_PATH)
+    cur  = conn.cursor()
+
+    cols     = {row[1] for row in cur.execute('PRAGMA table_info(cert_decisions)')}
+    required = {'username','role','mfa_status','ai_recommendation','ai_decision','created_at','truncated','campaign_id'}
+    if not required.issubset(cols):
+        conn.close()
+        raise RuntimeError(f'Schema mismatch. Run db/init_db.py. Missing: {required - cols}')
+
+    now = datetime.now(timezone.utc).isoformat()
+    cur.execute('INSERT INTO campaigns (name, launched_at) VALUES (?,?)', (campaign_name, now))
+    campaign_id = cur.lastrowid
+    conn.commit()
+
+    results = []
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        futures = {pool.submit(_call_bedrock, r): r for r in records}
+        for future in as_completed(futures):
+            try:
+                results.append(future.result())
+            except Exception as e:
+                LOG.error(f'Future exception: {e}')
+
+    revoke_users = []
+    for res in results:
+        role_str = ', '.join(res.get('roles', []))
+        cur.execute('''
+            INSERT INTO cert_decisions
+            (campaign_id, username, role, mfa_status, ai_recommendation, ai_decision, created_at, truncated)
+            VALUES (?,?,?,?,?,?,?,?)
+        ''', (campaign_id, res['username'], role_str, res['mfa_status'],
+              res['ai_recommendation'], res['ai_decision'],
+              datetime.now(timezone.utc).isoformat(), 1 if res['truncated'] else 0))
+        if res['ai_decision'] == 'REVOKE':
+            revoke_users.append(res['username'])
+    conn.commit()
+    conn.close()
+
+    if revoke_users:
+        sns.publish(
+            TopicArn=SNS_ARN,
+            Subject='[GRC P1] Access Certification REVOKE Alert',
+            Message=f'Campaign: {campaign_name}\nREVOKE decisions: {revoke_users}'
+        )
+        LOG.warning(f'SNS alert sent. REVOKE users: {revoke_users}')
+
+    LOG.info(f'Campaign {campaign_id} complete. {len(results)} decisions written.')
+    return campaign_id

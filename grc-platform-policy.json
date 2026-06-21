@@ -1,0 +1,26 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "BedrockInference",
+      "Effect": "Allow",
+      "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "AccessCertSNS",
+      "Effect": "Allow",
+      "Action": ["sns:Publish"],
+      "Resource": "arn:aws:sns:us-east-1:123456789012:okta-siem-alerts"
+    },
+    {
+      "Sid": "IdentityCenterRead",
+      "Effect": "Allow",
+      "Action": [
+        "sso:ListAccountAssignments",
+        "identitystore:DescribeUser"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
