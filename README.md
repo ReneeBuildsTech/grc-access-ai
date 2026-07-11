@@ -54,7 +54,7 @@ GRC P1 is an AI-hardened access certification pipeline that pulls user and role 
                                   ▼
 ┌─────────────────────────────────────────────────────────────────────┐
 │                    Flask Control Plane                              │
-│            dashboard/app.py · http://<internal-host-ip>:5001                 │
+│            dashboard/app.py · http://<internal-host-ip>:5001        │
 │                                                                     │
 │  Reviewer UI              REST API            GitHub                │
 │  campaign table        POST /api/launch    ReneeBuildsTech          │
