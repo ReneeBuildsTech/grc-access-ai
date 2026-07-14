@@ -24,41 +24,41 @@ GRC P1 is an AI-hardened access certification pipeline that pulls user and role 
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
 │                     Identity Backend                                │
-│           Keycloak 26.2.4 · <iam-host> · localhost:8443            │
+│           Keycloak 26.2.4 · <iam-host> · localhost:8443             │
 │                                                                     │
-│  fintech-lab realm ──► TOTP enforcement ──► Postgres 16 backend    │
-│  (alice · bob · carol)   CONFIGURE_TOTP        kc-postgres:5432    │
+│  fintech-lab realm ──► TOTP enforcement ──► Postgres 16 backend     │
+│  (alice · bob · carol)   CONFIGURE_TOTP        kc-postgres:5432     │
 └─────────────────────────────────┬───────────────────────────────────┘
                                   │ users + MFA status
                                   ▼
 ┌─────────────────────────────────────────────────────────────────────┐
 │                     Certification Engine                            │
-│         certifier/cert_engine.py · Python 3.12                     │
+│         certifier/cert_engine.py · Python 3.12                      │
 │         ThreadPoolExecutor(max_workers=5)                           │
 │                                                                     │
-│  _sanitize_input() ──► <compliance_context> prompt ──► Bedrock     │
-│  _parse_recommendation()   CERTIFY / REVOKE verdict                │
-│  _truncate_at_sentence()   PCI DSS Req 8.4.2 citation required     │
+│  _sanitize_input() ──► <compliance_context> prompt ──► Bedrock      │
+│  _parse_recommendation()   CERTIFY / REVOKE verdict                 │
+│  _truncate_at_sentence()   PCI DSS Req 8.4.2 citation required      │
 └─────────────────────────────────┬───────────────────────────────────┘
                                   │ decisions + REVOKE list
                                   ▼
 ┌─────────────────────────────────────────────────────────────────────┐
 │                        AWS Backend                                  │
-│              us-east-1 · IAMAdmin / GRCPlatformPolicy                │
+│              us-east-1 · IAMAdmin / GRCPlatformPolicy               │
 │                                                                     │
 │  Amazon Bedrock              Amazon SNS             SQLite          │
-│  claude-sonnet-4-6       okta-siem-alerts       cert_evidence.db   │
+│  claude-sonnet-4-6       okta-siem-alerts       cert_evidence.db    │
 │  us. inference profile   REVOKE email alerts    campaigns/decisions │
 └─────────────────────────────────┬───────────────────────────────────┘
                                   │ audit evidence
                                   ▼
 ┌─────────────────────────────────────────────────────────────────────┐
 │                    Flask Control Plane                              │
-│            dashboard/app.py · http://<internal-host-ip>:5001            │
+│            dashboard/app.py · http://<internal-host-ip>:5001                 │
 │                                                                     │
 │  Reviewer UI              REST API            GitHub                │
 │  campaign table        POST /api/launch    ReneeBuildsTech          │
-│  CERTIFY/REVOKE badges  GET /api/decisions  grc-access-ai · main   │
+│  CERTIFY/REVOKE badges  GET /api/decisions  grc-access-ai · main    │
 └─────────────────────────────────────────────────────────────────────┘
 
 Compliance controls: PCI DSS v4.0 Req 8.4.2 · NIST SP 800-53 IA-5 · SI-10 · AC-6
@@ -66,7 +66,7 @@ Compliance controls: PCI DSS v4.0 Req 8.4.2 · NIST SP 800-53 IA-5 · SI-10 · A
           ▼ (P2 forward)
 ┌─────────────────────────────────────────────────────────────────────┐
 │  GRC P2 — Compliance Monitor                                        │
-│  ReneeBuildsTech/grc_compliance_monitor · Req 6.4.3 + Req 10.4.1.1 │
+│  ReneeBuildsTech/grc_compliance_monitor · Req 6.4.3 + Req 10.4.1.1  │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
