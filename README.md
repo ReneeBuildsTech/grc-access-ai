@@ -1,21 +1,63 @@
-# GRC P1 — Access Certification Platform
+# GRC P1 — AI-Hardened Access Certification Platform
 
-> **This project is part of a multi-stage security engineering portfolio.**
-> GRC P2 (Compliance Monitor) lives at [ReneeBuildsTech/grc_compliance_monitor](https://github.com/ReneeBuildsTech/grc_compliance_monitor).
-> P1 establishes the identity certification pipeline and shared AWS infrastructure that P2 extends.
+> **Portfolio context:** This project is part of the [ReneeBuilds Identity & Compliance Platform](https://reneebuilds.com).
+> Previous: [P4 — IAM Auditor AI](https://github.com/ReneeBuildsTech/iam-auditor-ai) · Next: [GRC P2 — Compliance Monitor](https://github.com/ReneeBuildsTech/grc-compliance-monitor)
+> GRC P1 establishes the identity certification pipeline and shared AWS infrastructure that GRC P2 extends with drift detection and rotation enforcement.
 
 ---
 
 ## Portfolio Summary
 
-GRC P1 is an AI-hardened access certification pipeline that pulls user and role data from Keycloak 26, evaluates MFA compliance via Amazon Bedrock (Claude Sonnet 4.6), writes immutable audit evidence to SQLite, and fires SNS REVOKE alerts for non-compliant identities. A Flask dashboard on port 5001 provides a reviewer UI and JSON API.
+Access certification is a mandatory PCI DSS control — but most implementations are manual, periodic, and audit-theater. GRC P1 replaces that pattern with a continuously launchable, AI-driven certification pipeline that pulls live identity and MFA state from Keycloak 26, invokes Amazon Bedrock to render CERTIFY / REVOKE verdicts with explicit PCI DSS citations, writes tamper-evident audit evidence to SQLite, and fires SNS alerts on every non-compliant identity.
 
-- **AI-powered certification decisions** — CERTIFY / REVOKE verdicts with PCI DSS Req 8.4.2 citations via Amazon Bedrock
-- **Parallel inference pipeline** — `ThreadPoolExecutor(max_workers=5)` for concurrent Bedrock calls per user
-- **Prompt injection protection** — `_sanitize_input()` + `_parse_recommendation()` with negation detection
-- **Immutable audit evidence** — SQLite `cert_decisions` table with schema pre-flight validation
-- **REVOKE alerting** — Amazon SNS email notification on every non-compliant identity
-- **Flask reviewer dashboard** — campaign table, CERTIFY/REVOKE badges, JSON API
+The result is a certification campaign that produces QSA-ready audit artifacts on demand — not quarterly.
+
+**Key capabilities:**
+- **AI-powered certification decisions** — Bedrock (Claude Sonnet 4.6) renders CERTIFY / REVOKE verdicts with mandatory PCI DSS Req 8.4.2 citations per decision
+- **Parallel inference pipeline** — `ThreadPoolExecutor(max_workers=5)` processes all identities concurrently; eliminates sequential blocking on Bedrock latency
+- **Prompt injection protection** — `_sanitize_input()` strips injection patterns before invocation; `_parse_recommendation()` includes negation detection to prevent false CERTIFY on adversarial phrasing
+- **Immutable audit evidence** — append-only SQLite `cert_decisions` table with schema pre-flight validation before every campaign write
+- **REVOKE alerting** — SNS email notification fires on every non-compliant identity within the campaign run
+- **Flask reviewer dashboard** — campaign table with CERTIFY / REVOKE badges; `POST /api/launch` and `GET /api/decisions` REST endpoints
+
+---
+
+## Threat Model
+
+**Adversary:** An insider threat or compromised identity attempting to retain access to the simulated CDE after their role or MFA posture has changed — exploiting infrequent or manual review cycles.
+
+**Attack vector addressed:** Stale, uncertified accounts with active CDE access that would pass a point-in-time audit but represent persistent unauthorized access between review cycles.
+
+**Detection / prevention boundary:** GRC P1 detects MFA non-compliance and flags identities for revocation at campaign launch. It does not enforce revocation in Keycloak directly — REVOKE decisions are surfaced to a human reviewer via the Flask dashboard and SNS alert.
+
+**Out of scope:** Real-time session termination, privilege escalation detection (covered in P4), and rotation enforcement (covered in GRC P2).
+
+---
+
+## Simulated Environment Scope
+
+> **CDE Boundary Definition** *(PCI DSS Req 12.5.2)*
+
+| Scope Element | Simulated Value | Production Equivalent |
+|---|---|---|
+| Identity boundary | `fintech-lab` Keycloak 26 realm | Entra ID / Okta tenant scoped to payment systems |
+| User population | `alice` · `bob` · `carol` (seeded identities) | CDE-scoped employee and service accounts |
+| MFA signal | Keycloak `CONFIGURE_TOTP` required action state | Phishing-resistant MFA enforcement via IdP |
+| Network boundary | localhost · RHEL 10 VM (Hyper-V) | Segmented CDE VPC with identity perimeter |
+| IAM boundary | `GRCPlatformPolicy` — Bedrock + SNS + SSO read | Production least-privilege role scoped to CDE operations |
+| Data classification | Seeded mock identities — no live PAN data | Live cardholder data environment |
+
+**Mock data:** Keycloak `fintech-lab` realm is seeded with three identities at deployment. MFA state is deliberately varied to produce both CERTIFY and REVOKE outcomes for demonstration.
+
+```bash
+# Verify seeded identity and MFA state
+python3 -c "
+from certifier.cert_engine import get_admin_client
+kc = get_admin_client(realm_name='fintech-lab')
+for u in kc.get_users({}):
+    print(u['username'], u.get('requiredActions', []))
+"
+```
 
 ---
 
@@ -63,80 +105,118 @@ GRC P1 is an AI-hardened access certification pipeline that pulls user and role 
 
 Compliance controls: PCI DSS v4.0 Req 8.4.2 · NIST SP 800-53 IA-5 · SI-10 · AC-6
 
-          ▼ (P2 forward)
+          ▼ (GRC P2 forward)
 ┌─────────────────────────────────────────────────────────────────────┐
 │  GRC P2 — Compliance Monitor                                        │
-│  ReneeBuildsTech/grc_compliance_monitor · Req 6.4.3 + Req 10.4.1.1  │
+│  ReneeBuildsTech/grc-compliance-monitor · Req 6.4.3 + Req 10.4.1.1  │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## v1 → v2 Architectural Hardening
+## Component Breakdown
 
-| Vector | v1 Naive | v2 Hardened (implemented) |
-|---|---|---|
-| Generation trigger | Runtime GET on page load | `launch_campaign()` — upstream, once |
-| Execution model | Sequential, blocking | `ThreadPoolExecutor` parallel pool |
-| Timeout risk | High | Neutralized — runtime reads local DB |
-| Advisory state | Volatile | Immutable — fixed at campaign launch |
-| Error fallback | Unhandled | `REVOKE` default on Bedrock failure |
-
----
-
-## Project Components
-
-- **Cert engine** (`certifier/cert_engine.py`) — pulls users and MFA status from Keycloak; runs parallel Bedrock inference via `ThreadPoolExecutor`; writes decisions to SQLite; fires SNS REVOKE alerts.
-- **Input hardening** (`_sanitize_input()`) — strips common prompt injection patterns before Bedrock invocation.
-- **Output parser** (`_parse_recommendation()`) — extracts CERTIFY/REVOKE from Bedrock response; includes negation detection to prevent false CERTIFY on "do not certify" phrasing.
-- **Evidence writer** — `_truncate_at_sentence()` bounds rationale text; schema pre-flight validates DB columns before every campaign write.
-- **Flask dashboard** (`dashboard/app.py`) — reviewer UI with campaign table; `POST /api/launch` triggers a new campaign; `GET /api/decisions` returns JSON.
-- **DB initializer** (`db/init_db.py`) — creates `campaigns` and `cert_decisions` tables; idempotent.
+- **Cert engine** (`certifier/cert_engine.py`) — pulls users and MFA status from Keycloak via admin API; fans out parallel Bedrock inference via `ThreadPoolExecutor`; writes decisions to SQLite; fires SNS REVOKE alerts. Entry point: `launch_campaign(campaign_name: str) -> int`.
+- **Input hardening** (`_sanitize_input()`) — strips common prompt injection patterns before Bedrock invocation; prevents adversarial user display names from manipulating verdict output.
+- **Output parser** (`_parse_recommendation()`) — extracts CERTIFY / REVOKE from Bedrock response with negation detection; defaults to REVOKE on ambiguous or failed inference — fail-secure posture.
+- **Evidence writer** — `_truncate_at_sentence()` bounds rationale text to prevent unbounded SQLite writes; schema pre-flight validates `cert_decisions` columns before every campaign.
+- **Flask dashboard** (`dashboard/app.py`) — reviewer UI with campaign table; `POST /api/launch` triggers a new campaign run; `GET /api/decisions` returns structured JSON for downstream consumption.
+- **DB initializer** (`db/init_db.py`) — creates `campaigns` and `cert_decisions` tables idempotently; safe to re-run.
 
 ---
 
 ## Technology Stack
 
-| Layer | Technology |
-|---|---|
-| Language | Python 3.12 |
-| Web framework | Flask 3.x |
-| Identity backend | Keycloak 26.2.4 (podman) |
-| Identity store | Postgres 16 (podman) |
-| AI / ML | Amazon Bedrock — Claude Sonnet 4.6 (`us.anthropic.claude-sonnet-4-6`) |
-| Evidence store | SQLite (`db/cert_evidence.db`) |
-| Alerting | Amazon SNS (`okta-siem-alerts`) |
-| AWS SDK | boto3, botocore |
-| IAM | `GRCPlatformPolicy` scoped to Bedrock + SNS + SSO read |
-| Config | python-dotenv, `.env` |
-| Runtime | RHEL 10 VM (Hyper-V / single host) |
+| Layer | Technology | Justification |
+|---|---|---|
+| Language | Python 3.12 | Type hint support; native `concurrent.futures` for parallel Bedrock calls |
+| Web framework | Flask 3.x | Lightweight reviewer UI; no ORM overhead needed for SQLite-backed campaign state |
+| Identity backend | Keycloak 26.2.4 (podman) | Open-source IdP replicating Okta / Entra ID behavior without vendor licensing |
+| Identity store | Postgres 16 (podman) | Production-equivalent Keycloak backend; avoids embedded H2 limitations |
+| AI / ML | Amazon Bedrock — Claude Sonnet 4.6 | Structured compliance reasoning with citation enforcement via prompt engineering |
+| Evidence store | SQLite (`db/cert_evidence.db`) | Append-only audit ledger; zero external dependency for portability |
+| Alerting | Amazon SNS | Shared alerting channel reused across P2, P4, and GRC platform |
+| IAM | `GRCPlatformPolicy` | Scoped to Bedrock invoke + SNS publish + SSO read — no wildcard actions |
+| Config | python-dotenv | Secrets isolated to `.env`; never in source control |
+| Runtime | RHEL 10 VM (Hyper-V) | Consistent platform across all portfolio projects |
+
+> **Enterprise equivalent:** This pipeline replicates the access certification workflow of SailPoint IdentityNow or Saviynt — rendered in open-source tooling with AI-assisted verdicts in place of rule-engine-only automation.
 
 ---
 
-## Compliance and Security Controls
+## v1 → v2 Architectural Hardening
 
-| Control | Implementation | Framework |
+| Vector | v1 Naive | v2 Hardened |
 |---|---|---|
-| MFA enforcement | `CONFIGURE_TOTP` required action on all non-admin users | PCI DSS Req 8.4.2 |
-| MFA certification decisions | Bedrock CERTIFY/REVOKE with Req 8.4.2 citations | PCI DSS Req 8.4.2 |
-| Prompt injection protection | `_sanitize_input()` strips injection patterns pre-invocation | NIST SP 800-53 SI-10 |
-| Output validation | `_parse_recommendation()` with negation detection | NIST SP 800-53 SI-10 |
-| IAM least privilege | `GRCPlatformPolicy` scoped to specific actions and ARNs | NIST SP 800-53 AC-6 |
-| MFA authenticator management | TOTP via Keycloak browser flow | NIST SP 800-53 IA-5 |
-| Immutable audit evidence | Append-only SQLite with schema pre-flight | PCI DSS Req 10.5 |
-| REVOKE alerting | SNS publish on non-compliant decisions | PCI DSS Req 10.8 |
-| No secrets in source control | `.env` gitignored; `.env.example` placeholders only | General security hygiene |
+| Generation trigger | Runtime GET on every page load | `launch_campaign()` — upstream, once per campaign |
+| Execution model | Sequential, blocking per user | `ThreadPoolExecutor` parallel pool |
+| Timeout risk | High — Bedrock latency × user count | Neutralized — runtime reads local DB, not Bedrock |
+| Advisory state | Volatile — regenerated on each request | Immutable — fixed at campaign launch, append-only |
+| Error fallback | Unhandled exception | REVOKE default on any Bedrock failure — fail-secure |
+| Input validation | None | `_sanitize_input()` strips injection patterns pre-invocation |
+| Output validation | String match only | Negation detection prevents false CERTIFY |
+
+---
+
+## Compliance & Security Controls
+
+| Control | Implementation | File | Framework |
+|---|---|---|---|
+| MFA enforcement | `CONFIGURE_TOTP` required action on all non-admin users | Keycloak realm config | PCI DSS Req 8.4.2 |
+| AI certification decisions | Bedrock CERTIFY / REVOKE with mandatory Req 8.4.2 citation | `certifier/cert_engine.py` | PCI DSS Req 8.4.2 |
+| Prompt injection protection | `_sanitize_input()` strips injection patterns pre-invocation | `certifier/cert_engine.py` | NIST SP 800-53 SI-10 |
+| Output validation | `_parse_recommendation()` with negation detection | `certifier/cert_engine.py` | NIST SP 800-53 SI-10 |
+| IAM least privilege | `GRCPlatformPolicy` scoped to specific actions and ARNs | AWS IAM | NIST SP 800-53 AC-6 |
+| MFA authenticator management | TOTP via Keycloak browser flow | Keycloak realm config | NIST SP 800-53 IA-5 |
+| Immutable audit evidence | Append-only SQLite with schema pre-flight validation | `db/init_db.py` · `cert_engine.py` | PCI DSS Req 10.5 |
+| REVOKE alerting | SNS publish on every non-compliant decision | `certifier/cert_engine.py` | PCI DSS Req 10.8 |
+| Fail-secure default | REVOKE returned on Bedrock error or ambiguous output | `certifier/cert_engine.py` | NIST SP 800-53 SI-17 |
+| No secrets in source control | `.env` gitignored; `.env.example` placeholders only | `.gitignore` | General hygiene |
 
 ---
 
 ## Regulatory Framework Alignment
 
-| Framework | Control | P1 Mapping |
+| Framework | Control ID | Control Name | Implementation |
+|---|---|---|---|
+| **PCI DSS v4.0** | Req 8.4.2 | MFA for CDE access | `CONFIGURE_TOTP` enforced on `fintech-lab` realm; Bedrock verdicts cite this requirement explicitly per decision |
+| | Req 10.5 | Protect audit logs | Append-only SQLite `cert_decisions`; schema pre-flight prevents structural tampering |
+| | Req 10.8 | Alert on control failures | SNS fires on every REVOKE — non-compliant identity flagged within campaign runtime |
+| **NIST SP 800-53 r5** | IA-5 | Authenticator Management | `CONFIGURE_TOTP` required action enforced on all `fintech-lab` realm users |
+| | SI-10 | Information Input Validation | `_sanitize_input()` + `_parse_recommendation()` guard Bedrock invocation and output parsing |
+| | AC-6 | Least Privilege | `GRCPlatformPolicy` scoped to Bedrock invoke, SNS publish, SSO / Identity Store read only |
+| | SI-17 | Fail-Safe Procedures | REVOKE returned as default on any Bedrock failure — no silent pass-through on error |
+
+> **QSA Evidence Pointer:** Primary audit artifacts for this project:
+> - `db/cert_evidence.db` → `cert_decisions` table — decision record per identity with AI rationale and PCI citation
+> - `db/cert_evidence.db` → `campaigns` table — campaign metadata with launch timestamp and operator identity
+> - SNS delivery log — REVOKE alert delivery confirmation per non-compliant identity
+
+---
+
+## Known Limitations & Production Delta
+
+> This section documents architectural gaps between the simulation and a production deployment — a required conversation in any QSA assessment.
+
+| Limitation | Current State | Production Remediation |
 |---|---|---|
-| **PCI DSS v4.0** | Req 8.4.2 | TOTP enforcement on all non-admin CDE users; Bedrock certification decisions cite this requirement explicitly |
-| **NIST SP 800-53 r5** | IA-5 (Authenticator Management) | `CONFIGURE_TOTP` required action enforced on `fintech-lab` realm users |
-| | SI-10 (Information Input Validation) | `_sanitize_input()` + `_parse_recommendation()` guard against prompt injection |
-| | AC-6 (Least Privilege) | `GRCPlatformPolicy` scoped to Bedrock invoke, SNS publish, SSO/Identity Store read |
+| Revocation enforcement | REVOKE decisions are advisory — no automated Keycloak account disable | Integrate Graph API / Keycloak Admin API to suspend flagged accounts on REVOKE verdict |
+| Identity population | Three seeded mock users in `fintech-lab` realm | Full directory sync from HR system of record via SCIM provisioning |
+| MFA signal fidelity | Binary TOTP enrolled / not enrolled | Phishing-resistant MFA (FIDO2 / passkey) verification with authenticator assurance level |
+| Bedrock availability | Single-region inference; no retry backoff | Cross-region inference profile with exponential backoff and dead-letter queue |
+| SQLite at scale | Single-file DB suitable for simulation | Migrate to RDS PostgreSQL with row-level audit triggers for production volume |
+| Reviewer authentication | Flask dashboard unauthenticated on localhost | OIDC-protected dashboard behind Entra ID Conditional Access policy |
+
+---
+
+## AI Security Forward-Link
+
+GRC P1 generates structured, per-identity certification decisions with AI-rendered rationale and compliance citations. In a future iteration, this output feeds an **AI-assisted identity risk scoring layer** that:
+- Builds a **behavioral baseline per identity** — tracking certification outcome history, MFA drift frequency, and access scope changes over time
+- Produces **labeled training data** for a supervised classifier distinguishing legitimate access from stale or anomalous credential retention
+- Feeds the cross-project Athena layer, enabling SQL correlation of certification outcomes against Okta auth failures and IAM privilege escalation events
+
+*Platform trajectory: GRC Engineering → Cloud Security Engineering → AI Security Engineering*
 
 ---
 
@@ -146,7 +226,7 @@ Compliance controls: PCI DSS v4.0 Req 8.4.2 · NIST SP 800-53 IA-5 · SI-10 · A
 - Amazon Bedrock model access enabled for `us.anthropic.claude-sonnet-4-6`
 - Python 3.12 with pip
 - AWS CLI configured (`aws configure`)
-- Keycloak 26 running with `fintech-lab` realm populated
+- Keycloak 26 running with `fintech-lab` realm populated (see deployment steps)
 - `GRCPlatformPolicy` attached to the operating IAM user
 
 ---
@@ -154,60 +234,64 @@ Compliance controls: PCI DSS v4.0 Req 8.4.2 · NIST SP 800-53 IA-5 · SI-10 · A
 ## Deployment
 
 ```bash
-# 1. Clone the repo
+# 1. Clone
 git clone https://github.com/ReneeBuildsTech/grc-access-ai.git
 cd grc-access-ai
 
-# 2. Create and activate virtual environment
-python3 -m venv venv
-source venv/bin/activate
+# 2. Virtual environment
+python3 -m venv venv && source venv/bin/activate
 
-# 3. Install dependencies
+# 3. Dependencies
 pip install -r requirements.txt
 
-# 4. Configure environment
+# 4. Configure
 cp .env.example .env
-# Edit .env with your values
+# Required vars: AWS_REGION, BEDROCK_MODEL_ID, KC_URL, KC_REALM,
+#                KC_ADMIN_USER, KC_ADMIN_PASSWORD, KC_CLIENT_ID, KC_CLIENT_SECRET,
+#                KC_CA_CERT, DB_PATH, SNS_TOPIC_ARN, FLASK_PORT
+# AWS credentials are read from the default boto3 credential chain
+# (~/.aws/credentials, IAM role, etc.) — not from .env
 
-# 5. Initialize the SQLite database
+# 5. Initialize SQLite schema
 python3 db/init_db.py
 
-# 6. Start the Flask dashboard
+# 6. Start Flask dashboard
 python3 dashboard/app.py
 # Visit http://localhost:5001
 ```
 
 ---
 
-## First Run Verification
+## Verification
 
 ```bash
-# Verify Keycloak is healthy
+# Confirm Keycloak is healthy
 curl -sk https://localhost:9000/health | jq .
 
-# Verify fintech-lab realm
+# Confirm fintech-lab realm is live
 curl -sk https://localhost:8443/realms/fintech-lab/.well-known/openid-configuration | jq '.issuer'
 
-# Verify TOTP enforcement
-cd ~/projects/keycloak-iam-lab/scripts
+# Confirm TOTP enforcement on seeded identities
 python3 -c "
-from kc_config import get_admin_client
+from certifier.cert_engine import get_admin_client
 kc = get_admin_client(realm_name='fintech-lab')
 for u in kc.get_users({}):
     print(u['username'], u.get('requiredActions', []))
 "
 
-# Run a smoke-test campaign
-cd ~/grc-access-cert && source venv/bin/activate
+# Run smoke-test campaign
 python3 -c "
 from certifier.cert_engine import launch_campaign
 cid = launch_campaign('Smoke-Test')
 print(f'Campaign ID: {cid}')
 "
 
-# Verify evidence written
+# Verify audit evidence written
 sqlite3 db/cert_evidence.db \
   'SELECT username, mfa_status, ai_decision FROM cert_decisions ORDER BY id DESC LIMIT 3;'
+
+# Verify SNS alert fired for REVOKE decisions
+# Check SNS subscription email for REVOKE notification
 ```
 
 ---
@@ -218,19 +302,19 @@ sqlite3 db/cert_evidence.db \
 grc-access-ai/
 ├── certifier/
 │   ├── __init__.py
-│   └── cert_engine.py          # Core certification pipeline
+│   └── cert_engine.py          # Core certification pipeline — Keycloak · Bedrock · SQLite · SNS
 ├── dashboard/
 │   ├── __init__.py
 │   └── app.py                  # Flask reviewer UI + REST API
 ├── db/
-│   └── init_db.py              # SQLite schema initializer
+│   └── init_db.py              # SQLite schema initializer — idempotent
 ├── certs/                      # CA cert (gitignored)
 ├── logs/                       # Run logs (gitignored)
-├── scripts/
-│   └── verify_health.sh        # First-run verification script
-├── .env.example                # Safe config template
+├── .env.example                # Safe config template — no secrets
 ├── .gitignore
 ├── requirements.txt
+├── COMPLIANCE.md               # Full control-by-control mapping with evidence pointers
+├── THREAT_MODEL.md             # Expanded threat model — maps to PCI DSS Req 12.2
 ├── ARCHITECTURE.md
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
@@ -241,8 +325,13 @@ grc-access-ai/
 
 ---
 
-## Related
+## Related Projects
 
-- **GRC P2 — Compliance Monitor:** [ReneeBuildsTech/grc_compliance_monitor](https://github.com/ReneeBuildsTech/grc_compliance_monitor)
+| Project | Repo | Relationship |
+|---|---|---|
+| GRC P2 — Compliance Monitor | [ReneeBuildsTech/grc-compliance-monitor](https://github.com/ReneeBuildsTech/grc-compliance-monitor) | Consumes GRC P1 identity baseline; extends with drift detection and MFA rotation enforcement |
+| P4 — IAM Auditor AI | [ReneeBuildsTech/iam-auditor-ai](https://github.com/ReneeBuildsTech/iam-auditor-ai) | Shares SNS topic and S3 data lake; IAM risk findings correlate with cert decisions in Athena |
+| P2 — Okta SIEM Stage 2 | [ReneeBuildsTech/project-3-okta-siem-stage2](https://github.com/ReneeBuildsTech/project-3-okta-siem-stage2) | Shared QuickSight SOC dashboard surfaces cert campaign outcomes alongside Okta auth events |
+
 - **Author:** [ReneeBuilds.com](https://reneebuilds.com)
 - **License:** [MIT](LICENSE.md)

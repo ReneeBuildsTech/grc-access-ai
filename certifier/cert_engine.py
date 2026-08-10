@@ -1,10 +1,11 @@
 import os, re, sqlite3, boto3, json, logging
+from pathlib import Path
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dotenv import load_dotenv
 from keycloak import KeycloakAdmin
 
-load_dotenv('/home/user/grc-access-cert/.env')
+load_dotenv(Path(__file__).resolve().parent.parent / '.env')
 
 LOG      = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
@@ -21,10 +22,10 @@ SNS_ARN  = os.getenv('SNS_TOPIC_ARN')
 bedrock  = boto3.client('bedrock-runtime', region_name=os.getenv('AWS_REGION'))
 sns      = boto3.client('sns',             region_name=os.getenv('AWS_REGION'))
 
-def _get_kc_admin():
+def get_admin_client(realm_name=None):
     return KeycloakAdmin(
         server_url=KC_URL, username=KC_ADMIN, password=KC_PASS,
-        realm_name=KC_REALM, user_realm_name='master', verify=KC_CA
+        realm_name=realm_name or KC_REALM, user_realm_name='master', verify=KC_CA
     )
 
 def _sanitize_input(text: str) -> str:
@@ -52,7 +53,7 @@ def _truncate_at_sentence(text: str, max_chars: int = 500) -> tuple[str, bool]:
     return truncated + ' [TRUNCATED]', True
 
 def get_users_with_mfa_status() -> list[dict]:
-    kc = _get_kc_admin()
+    kc = get_admin_client()
     users = kc.get_users({})
     records = []
     for u in users:

@@ -171,7 +171,7 @@ Both VMs (`<iam-host>` and the GRC host) share IP `<internal-host-ip>` on a sing
 
 ### Secret management
 
-All credentials are in `.env` (gitignored). `.env.example` contains only placeholder values. No credentials appear in source files. The `.env` file is referenced by absolute path in all modules to ensure resolution regardless of working directory.
+All credentials are in `.env` (gitignored). `.env.example` contains only placeholder values. No credentials appear in source files. The `.env` file is resolved relative to each module's own location (`Path(__file__).resolve().parent.parent / '.env'`) so it loads correctly regardless of the working directory the script is invoked from, or which machine/user checked out the repo.
 
 ### P2 integration contract
 

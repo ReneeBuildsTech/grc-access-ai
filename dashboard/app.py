@@ -1,12 +1,15 @@
 import sys, os
-sys.path.insert(0, '/home/user/grc-access-cert')
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
 
 from flask import Flask, jsonify, render_template_string
 from dotenv import load_dotenv
 import sqlite3
 from certifier.cert_engine import launch_campaign
 
-load_dotenv('/home/user/grc-access-cert/.env')
+load_dotenv(REPO_ROOT / '.env')
 app     = Flask(__name__)
 DB_PATH = os.getenv('DB_PATH')
 PORT    = int(os.getenv('FLASK_PORT', 5001))

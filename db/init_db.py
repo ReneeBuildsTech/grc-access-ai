@@ -1,7 +1,8 @@
 import sqlite3, os
+from pathlib import Path
 from dotenv import load_dotenv
 
-load_dotenv('/home/user/grc-access-cert/.env')
+load_dotenv(Path(__file__).resolve().parent.parent / '.env')
 DB_PATH = os.getenv('DB_PATH')
 
 conn = sqlite3.connect(DB_PATH)
