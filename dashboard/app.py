@@ -4,8 +4,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from flask import Flask, jsonify, render_template_string
+from flask import Flask, jsonify, render_template_string, Response
 from dotenv import load_dotenv
+from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 import sqlite3
 from certifier.cert_engine import launch_campaign
 
@@ -66,6 +67,10 @@ def api_launch():
         return jsonify({'message': f'Campaign {name} launched (id={cid})', 'campaign_id': cid})
     except Exception as e:
         return jsonify({'error': str(e)}), 500
+
+@app.route('/metrics')
+def metrics():
+    return Response(generate_latest(), mimetype=CONTENT_TYPE_LATEST)
 
 @app.route('/api/decisions')
 def api_decisions():

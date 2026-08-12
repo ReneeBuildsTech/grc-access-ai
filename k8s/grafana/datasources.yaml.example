@@ -1,0 +1,17 @@
+# Template only — the real Secret (grafana-datasources) is applied
+# directly, never committed. See k8s/README.md for the exact command.
+#
+# Two datasources, deliberately not one — see k8s/README.md "Grafana
+# dashboard — data source per panel" for which panel uses which and why.
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus.grc-p1.svc.cluster.local:9090
+    isDefault: true
+  - name: Cert Evidence (SQLite)
+    type: frser-sqlite-datasource
+    access: proxy
+    jsonData:
+      path: /data/cert-db/cert_evidence.db

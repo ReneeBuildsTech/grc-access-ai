@@ -1,0 +1,84 @@
+# Job, not CronJob or a long-running pod. launch_campaign() is triggered
+# on-demand today — the dashboard's "Launch New Campaign" button hits
+# POST /api/launch, which calls launch_campaign() in-process inside the
+# Flask pod (dashboard/deployment.yaml), not this Job. That in-process
+# behavior is UNCHANGED in this build pass.
+#
+# This Job is a second, independent way to run a campaign: from the CLI
+# or from Jenkins (`kubectl create -f k8s/certifier/job.yaml` or
+# `kubectl create job --from=job/grc-campaign-run <name> -n grc-p1`),
+# without going through the HTTP API. A CronJob would fit a periodic
+# certification cadence (e.g. quarterly) — deliberately not the model
+# here; the repo's own README frames this as "continuously launchable...
+# not quarterly."
+#
+# Flagged for a decision: refactoring /api/launch to dispatch a Job via
+# the Kubernetes API (instead of calling launch_campaign() in-process)
+# would properly decouple campaign runtime from the web server's request
+# thread, but needs a ServiceAccount + RBAC (create Jobs in this
+# namespace) and the `kubernetes` Python client — not done this pass.
+# Also note: metrics recorded by a campaign run through THIS Job live in
+# that Job's ephemeral pod and die with it — Prometheus's pull model won't
+# scrape a pod that's already gone. Only campaigns triggered via the
+# dashboard's /api/launch (long-running pod, stable scrape target) show up
+# in Grafana today. A Pushgateway would close this gap for Job-triggered
+# runs — not implemented this pass.
+#
+# hostNetwork: true — same reason as dashboard/deployment.yaml: reaches
+# the Podman Keycloak at https://localhost:8443 whose cert SAN doesn't
+# cover the VM's LAN IP.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: grc-campaign-run
+  namespace: grc-p1
+spec:
+  backoffLimit: 1
+  template:
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      restartPolicy: Never
+      containers:
+        - name: cert-engine
+          image: grc-access-ai:latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - python3
+            - -c
+            - |
+              import sys
+              from certifier.cert_engine import launch_campaign
+              name = sys.argv[1] if len(sys.argv) > 1 else 'Campaign-K8s-Job'
+              cid = launch_campaign(name)
+              print(f'Campaign {cid} complete')
+          envFrom:
+            - secretRef:
+                name: grc-aws-credentials
+            - secretRef:
+                name: grc-app-config
+          env:
+            - name: KC_CA_CERT
+              value: /etc/grc/certs/kc_ca.crt
+            - name: DB_PATH
+              value: /data/cert_evidence.db
+          volumeMounts:
+            - name: kc-ca-cert
+              mountPath: /etc/grc/certs
+              readOnly: true
+            - name: cert-db-data
+              mountPath: /data
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
+      volumes:
+        - name: kc-ca-cert
+          secret:
+            secretName: grc-kc-ca-cert
+        - name: cert-db-data
+          persistentVolumeClaim:
+            claimName: cert-db-data-cert-db-0

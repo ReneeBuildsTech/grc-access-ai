@@ -1,0 +1,80 @@
+{
+  "title": "GRC P1 - Access Certification",
+  "uid": "grc-p1-cert",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "time": { "from": "now-24h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "title": "CERTIFY vs REVOKE Decisions Over Time",
+      "description": "Reads db/cert_evidence.db (cert_decisions table) directly, not Prometheus. Decision outcomes are durable, append-only campaign history going back to the repo's first smoke-test campaign - a Prometheus counter only reflects data since whatever pod is currently running started, and loses everything on a pod restart/redeploy. The audit trail needs the former.",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "frser-sqlite-datasource", "uid": "cert-evidence-sqlite" },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT date(created_at) as time, SUM(CASE WHEN ai_decision='CERTIFY' THEN 1 ELSE 0 END) as CERTIFY, SUM(CASE WHEN ai_decision='REVOKE' THEN 1 ELSE 0 END) as REVOKE FROM cert_decisions GROUP BY date(created_at) ORDER BY time"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "bars", "stacking": { "mode": "normal" } } },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "CERTIFY" }, "properties": [{ "id": "color", "value": { "fixedColor": "green", "mode": "fixed" } }] },
+          { "matcher": { "id": "byName", "options": "REVOKE" }, "properties": [{ "id": "color", "value": { "fixedColor": "red", "mode": "fixed" } }] }
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "title": "Bedrock Call Latency (p95)",
+      "description": "Prometheus histogram grc_bedrock_call_duration_seconds - genuine per-call latency, no equivalent stored in SQLite (the DB only has decision outcomes, not timing).",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum(rate(grc_bedrock_call_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p95 latency"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "id": 3,
+      "title": "Campaign Duration (p95)",
+      "description": "Prometheus histogram grc_campaign_duration_seconds, wrapping launch_campaign() end-to-end. Only reflects campaigns run in-process via /api/launch (the dashboard pod is the only stable scrape target this wave) - campaigns run via k8s/certifier/job.yaml execute in an ephemeral pod that dies before Prometheus can scrape it. See k8s/README.md.",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum(rate(grc_campaign_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p95 duration"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "id": 4,
+      "title": "Bedrock Call Error Rate",
+      "description": "grc_bedrock_call_errors_total / total calls. Same fail-secure path that defaults to REVOKE on any Bedrock exception - this panel is what would show that fallback kicking in at scale.",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(grc_bedrock_call_errors_total[5m])) / clamp_min(sum(rate(grc_bedrock_call_duration_seconds_count[5m])), 1e-9)",
+          "legendFormat": "error rate"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "percentunit", "max": 1, "min": 0 } }
+    }
+  ]
+}

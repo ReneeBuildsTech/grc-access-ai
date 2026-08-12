@@ -1,0 +1,94 @@
+# hostNetwork: true is deliberate, not accidental — see k8s/README.md
+# "Cross-project access model". The Podman-based Keycloak this repo talks
+# to (realm fintech-lab, KC_URL=https://localhost:8443) presents a
+# self-signed cert whose SAN is only {localhost, keycloak, 127.0.0.1} — it
+# does NOT cover the VM's LAN IP. Reissuing that cert lives in the
+# keycloak-iam-lab repo and wasn't done here. hostNetwork lets this pod
+# reach the Podman container via the node's real loopback, matching the
+# cert's SAN exactly, with zero cert changes and no verify=False weakening.
+# Tradeoff: loses pod network isolation and won't port to a multi-node
+# cluster. Fine for this single-node k3s lab (one node: rhel10-iam.local);
+# revisit with a reissued cert (LAN IP as an additional SAN) if this ever
+# needs to run without hostNetwork.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grc-dashboard
+  namespace: grc-p1
+spec:
+  replicas: 1 # no HA requirement this wave
+  selector:
+    matchLabels:
+      app: grc-dashboard
+  template:
+    metadata:
+      labels:
+        app: grc-dashboard
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      containers:
+        - name: dashboard
+          image: grc-access-ai:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "dashboard/app.py"]
+          ports:
+            - containerPort: 5001
+          envFrom:
+            - secretRef:
+                name: grc-aws-credentials
+            - secretRef:
+                name: grc-app-config
+          env:
+            - name: KC_CA_CERT
+              value: /etc/grc/certs/kc_ca.crt
+            - name: DB_PATH
+              value: /data/cert_evidence.db
+          volumeMounts:
+            - name: kc-ca-cert
+              mountPath: /etc/grc/certs
+              readOnly: true
+            - name: cert-db-data
+              mountPath: /data
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 5001
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 5001
+            initialDelaySeconds: 15
+            periodSeconds: 15
+      volumes:
+        - name: kc-ca-cert
+          secret:
+            secretName: grc-kc-ca-cert
+        - name: cert-db-data
+          persistentVolumeClaim:
+            # Deterministic name from db/statefulset.yaml's
+            # volumeClaimTemplate (cert-db-data) + StatefulSet name
+            # (cert-db) + ordinal (0). See k8s/db/statefulset.yaml for why
+            # a Deployment mounts a PVC owned by a StatefulSet.
+            claimName: cert-db-data-cert-db-0
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grc-dashboard
+  namespace: grc-p1
+spec:
+  selector:
+    app: grc-dashboard
+  ports:
+    - port: 5001
+      targetPort: 5001

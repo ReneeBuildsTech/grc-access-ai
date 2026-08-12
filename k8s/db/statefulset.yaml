@@ -1,0 +1,91 @@
+# SQLite has no server process — there's nothing to "run" as a container
+# in the way Postgres runs in keycloak-iam-lab's postgres/statefulset.yaml.
+# This StatefulSet exists purely to own a stable, named PVC
+# (cert-db-data-cert-db-0, via volumeClaimTemplates) that dashboard's
+# Deployment and certifier's Job both mount directly by that deterministic
+# name to read/write the SAME cert_evidence.db file.
+#
+# replicas: 1 is DELIBERATE and load-bearing, not incidental. SQLite has
+# no multi-writer support — a second replica writing the same file would
+# corrupt it. This is explicitly called out in the repo's own README
+# "Known Limitations" table (SQLite at scale -> migrate to RDS Postgres).
+# Do not bump replicas without first doing that migration.
+#
+# Why this even works: ReadWriteOnce means "one NODE", not "one pod" — the
+# k3s cluster here is single-node (rhel10-iam.local is the only node), so
+# multiple pods CAN share this RWO volume because they're always
+# co-scheduled on the same node. This is NOT portable to a multi-node
+# cluster — RWO would then only bind to whichever node grabs it first, and
+# pods on other nodes couldn't mount it. Revisit with a real
+# network-accessible DB (Postgres/RDS) before ever going multi-node.
+apiVersion: v1
+kind: Service
+metadata:
+  name: cert-db
+  namespace: grc-p1
+  labels:
+    app: cert-db
+spec:
+  clusterIP: None
+  selector:
+    app: cert-db
+  ports:
+    - name: noop
+      port: 1
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: cert-db
+  namespace: grc-p1
+spec:
+  serviceName: cert-db
+  replicas: 1
+  selector:
+    matchLabels:
+      app: cert-db
+  template:
+    metadata:
+      labels:
+        app: cert-db
+    spec:
+      initContainers:
+        # db/init_db.py is idempotent (CREATE TABLE IF NOT EXISTS) —
+        # matches the repo's own "safe to re-run" documentation.
+        - name: init-schema
+          image: grc-access-ai:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "db/init_db.py"]
+          env:
+            - name: DB_PATH
+              value: /data/cert_evidence.db
+          volumeMounts:
+            - name: cert-db-data
+              mountPath: /data
+      containers:
+        # No SQLite server to run — this container just holds the mount
+        # open so `kubectl get pods` shows a healthy pod backing the PVC,
+        # and so file permissions/ownership on the volume get initialized
+        # by something before other pods attach to it.
+        - name: cert-db-holder
+          image: docker.io/library/busybox:1.36
+          command: ["sh", "-c", "sleep infinity"]
+          volumeMounts:
+            - name: cert-db-data
+              mountPath: /data
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 50m
+              memory: 32Mi
+  volumeClaimTemplates:
+    - metadata:
+        name: cert-db-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: local-path
+        resources:
+          requests:
+            storage: 1Gi
