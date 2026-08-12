@@ -17,16 +17,16 @@
 # would properly decouple campaign runtime from the web server's request
 # thread, but needs a ServiceAccount + RBAC (create Jobs in this
 # namespace) and the `kubernetes` Python client — not done this pass.
-# Also note: metrics recorded by a campaign run through THIS Job live in
-# that Job's ephemeral pod and die with it — Prometheus's pull model won't
-# scrape a pod that's already gone. Only campaigns triggered via the
-# dashboard's /api/launch (long-running pod, stable scrape target) show up
-# in Grafana today. A Pushgateway would close this gap for Job-triggered
-# runs — not implemented this pass.
+# Metrics: pushes to k8s/prometheus/pushgateway.yaml on completion
+# (PUSHGATEWAY_URL below) since this Job's pod is gone before Prometheus's
+# next scrape. push_metrics() runs AFTER launch_campaign() returns, not
+# inside it — see the comment on push_metrics() in cert_engine.py for why
+# order matters here. The dashboard deliberately does NOT push (see
+# k8s/prometheus/pushgateway.yaml) — its /metrics is scraped normally.
 #
-# hostNetwork: true — same reason as dashboard/deployment.yaml: reaches
-# the Podman Keycloak at https://localhost:8443 whose cert SAN doesn't
-# cover the VM's LAN IP.
+# Normal pod networking — reaches the Podman Keycloak at
+# https://DENYLIST_ENTRY_24:8443, whose cert now covers the LAN IP (see
+# k8s/README.md "Cross-project access model"). No hostNetwork needed.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -36,8 +36,6 @@ spec:
   backoffLimit: 1
   template:
     spec:
-      hostNetwork: true
-      dnsPolicy: ClusterFirstWithHostNet
       restartPolicy: Never
       containers:
         - name: cert-engine
@@ -48,9 +46,10 @@ spec:
             - -c
             - |
               import sys
-              from certifier.cert_engine import launch_campaign
+              from certifier.cert_engine import launch_campaign, push_metrics
               name = sys.argv[1] if len(sys.argv) > 1 else 'Campaign-K8s-Job'
               cid = launch_campaign(name)
+              push_metrics()
               print(f'Campaign {cid} complete')
           envFrom:
             - secretRef:
@@ -62,6 +61,8 @@ spec:
               value: /etc/grc/certs/kc_ca.crt
             - name: DB_PATH
               value: /data/cert_evidence.db
+            - name: PUSHGATEWAY_URL
+              value: pushgateway.grc-p1.svc.cluster.local:9091
           volumeMounts:
             - name: kc-ca-cert
               mountPath: /etc/grc/certs

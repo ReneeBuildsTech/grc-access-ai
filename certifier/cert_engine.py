@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dotenv import load_dotenv
 from keycloak import KeycloakAdmin
-from prometheus_client import Counter, Histogram
+from prometheus_client import Counter, Histogram, REGISTRY, push_to_gateway
 
 load_dotenv(Path(__file__).resolve().parent.parent / '.env')
 
@@ -197,3 +197,22 @@ def launch_campaign(campaign_name: str) -> int:
 
     LOG.info(f'Campaign {campaign_id} complete. {len(results)} decisions written.')
     return campaign_id
+
+def push_metrics(job_name: str = 'grc_certifier_job') -> None:
+    # Only meaningful for the standalone Job (k8s/certifier/job.yaml),
+    # which sets PUSHGATEWAY_URL. Call this AFTER launch_campaign()
+    # returns, not from inside it — the @CAMPAIGN_DURATION.time() decorator
+    # only records this run's duration observation once launch_campaign()
+    # has actually returned, so pushing any earlier would miss it.
+    # The dashboard's in-process /api/launch path never sets
+    # PUSHGATEWAY_URL and relies on its own long-running /metrics endpoint
+    # being scraped normally instead - pushing from both places would be
+    # the double-reporting anti-pattern the Prometheus docs warn against.
+    gateway = os.getenv('PUSHGATEWAY_URL')
+    if not gateway:
+        return
+    try:
+        push_to_gateway(gateway, job=job_name, registry=REGISTRY)
+        LOG.info(f'Pushed metrics to Pushgateway at {gateway}')
+    except Exception as e:
+        LOG.error(f'Failed to push metrics to Pushgateway: {e}')

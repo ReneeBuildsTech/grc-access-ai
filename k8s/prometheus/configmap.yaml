@@ -27,3 +27,15 @@ data:
               - grc-dashboard.grc-p1.svc.cluster.local:5001
             labels:
               instance: grc-dashboard
+      - job_name: pushgateway
+        honor_labels: true # keep the `job` label the certifier Job pushed
+                            # (grc_certifier_job) instead of overwriting it
+                            # with "pushgateway" — standard Pushgateway
+                            # scrape config per the Prometheus docs.
+        metrics_path: /metrics
+        scheme: http
+        static_configs:
+          - targets:
+              - pushgateway.grc-p1.svc.cluster.local:9091
+            labels:
+              instance: pushgateway

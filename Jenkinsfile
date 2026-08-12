@@ -79,6 +79,7 @@ pipeline {
                     kubectl apply -f k8s/db/statefulset.yaml
                     kubectl apply -f k8s/dashboard/deployment.yaml
                     kubectl apply -f k8s/prometheus/configmap.yaml -f k8s/prometheus/deployment.yaml
+                    kubectl apply -f k8s/prometheus/pushgateway.yaml
                     kubectl apply -f k8s/grafana/dashboards-configmap.yaml -f k8s/grafana/deployment.yaml
                     kubectl apply -f k8s/ingress/oauth2-proxy.yaml -f k8s/ingress/traefik-route.yaml
 

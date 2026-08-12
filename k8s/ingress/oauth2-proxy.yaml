@@ -12,11 +12,10 @@
 #   across the portfolio, not just this repo) - needs a decision before
 #   the walkthrough. See k8s/README.md.
 #
-# hostNetwork: true for the same reason as dashboard/deployment.yaml and
-# certifier/job.yaml — oauth2-proxy's own backend OIDC calls (discovery,
-# token exchange) go to https://localhost:8443, matching the Podman
-# Keycloak cert's SAN. --provider-ca-file trusts that cert properly
-# instead of skipping TLS verification.
+# Normal pod networking — oauth2-proxy's backend OIDC calls (discovery,
+# token exchange) go to https://DENYLIST_ENTRY_24:8443, matching the Podman
+# Keycloak cert's SAN now that it's been reissued to cover the LAN IP.
+# --provider-ca-file trusts that cert properly; no hostNetwork needed.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -32,14 +31,12 @@ spec:
       labels:
         app: oauth2-proxy
     spec:
-      hostNetwork: true
-      dnsPolicy: ClusterFirstWithHostNet
       containers:
         - name: oauth2-proxy
           image: quay.io/oauth2-proxy/oauth2-proxy:v7.7.1
           args:
             - --provider=oidc
-            - --oidc-issuer-url=https://localhost:8443/realms/fintech-lab
+            - --oidc-issuer-url=https://DENYLIST_ENTRY_24:8443/realms/fintech-lab
             - --provider-ca-file=/etc/grc/certs/kc_ca.crt
             - --client-id=oidc-web-app
             - --redirect-url=https://grc-dashboard.localhost/oauth2/callback

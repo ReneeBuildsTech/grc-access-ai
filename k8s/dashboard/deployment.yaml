@@ -1,15 +1,9 @@
-# hostNetwork: true is deliberate, not accidental — see k8s/README.md
-# "Cross-project access model". The Podman-based Keycloak this repo talks
-# to (realm fintech-lab, KC_URL=https://localhost:8443) presents a
-# self-signed cert whose SAN is only {localhost, keycloak, 127.0.0.1} — it
-# does NOT cover the VM's LAN IP. Reissuing that cert lives in the
-# keycloak-iam-lab repo and wasn't done here. hostNetwork lets this pod
-# reach the Podman container via the node's real loopback, matching the
-# cert's SAN exactly, with zero cert changes and no verify=False weakening.
-# Tradeoff: loses pod network isolation and won't port to a multi-node
-# cluster. Fine for this single-node k3s lab (one node: rhel10-iam.local);
-# revisit with a reissued cert (LAN IP as an additional SAN) if this ever
-# needs to run without hostNetwork.
+# Normal pod networking — no hostNetwork. The Podman-based Keycloak this
+# repo talks to (realm fintech-lab, KC_URL=https://DENYLIST_ENTRY_24:8443) had
+# its TLS cert reissued to add the VM's LAN IP as a SAN (see
+# k8s/README.md "Cross-project access model"), so a regular cluster-network
+# pod can now TLS-verify it directly — no network-isolation workaround
+# needed.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -25,8 +19,6 @@ spec:
       labels:
         app: grc-dashboard
     spec:
-      hostNetwork: true
-      dnsPolicy: ClusterFirstWithHostNet
       containers:
         - name: dashboard
           image: grc-access-ai:latest

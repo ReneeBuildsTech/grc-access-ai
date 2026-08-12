@@ -1,11 +1,14 @@
 # Wave 1: K8s + Prometheus + Grafana + Jenkins foundation
 
 Built against the **existing Podman-based Keycloak** (realm `fintech-lab`,
-`https://localhost:8443` — the same instance `cert_engine.py` has always
-used) on the same single-node k3s cluster (`rhel10-iam.local`) that hosts
-keycloak-iam-lab's Wave 1. This is a separate namespace (`grc-p1`) from
-that project's `keycloak` namespace — nothing in keycloak-iam-lab's repo
-was modified to build this.
+`https://DENYLIST_ENTRY_24:8443` — the same instance `cert_engine.py` has
+always used) on the same single-node k3s cluster (`rhel10-iam.local`) that
+hosts keycloak-iam-lab's Wave 1. This is a separate namespace (`grc-p1`)
+from that project's `keycloak` namespace. The only thing touched outside
+this repo was the Podman Keycloak container's own TLS cert (reissued to
+add the VM's LAN IP as a SAN — see "Cross-project access model" below);
+keycloak-iam-lab's k3s-hosted Keycloak instance and its own repo files
+were not modified.
 
 ## Layout
 
@@ -16,7 +19,7 @@ k8s/
 ├── dashboard/deployment.yaml # Flask dashboard - Deployment + Service
 ├── certifier/job.yaml        # cert engine - Job (not CronJob, not a Deployment)
 ├── db/statefulset.yaml       # SQLite - StatefulSet owning a shared PVC (no server process)
-├── prometheus/               # standalone Prometheus, scrapes grc-dashboard's /metrics
+├── prometheus/               # standalone Prometheus + Pushgateway (scrapes grc-dashboard's /metrics and the Pushgateway)
 ├── grafana/                  # dashboard + dual datasource (Prometheus + SQLite)
 └── ingress/                  # Traefik IngressRoute + oauth2-proxy OIDC gate
 ```
@@ -57,10 +60,11 @@ kubectl create secret generic grc-kc-ca-cert -n grc-p1 \
 docker build -t grc-access-ai:latest .
 docker save grc-access-ai:latest | sudo k3s ctr images import -
 
-# 3. SQLite PVC-holder, dashboard, Prometheus, Grafana
+# 3. SQLite PVC-holder, dashboard, Prometheus, Pushgateway, Grafana
 kubectl apply -f k8s/db/statefulset.yaml
 kubectl apply -f k8s/dashboard/deployment.yaml
 kubectl apply -f k8s/prometheus/configmap.yaml -f k8s/prometheus/deployment.yaml
+kubectl apply -f k8s/prometheus/pushgateway.yaml
 envsubst < k8s/grafana/datasources.yaml.example > /tmp/grafana-datasources.yaml
 kubectl apply -f /tmp/grafana-datasources.yaml   # as Secret grafana-datasources, see below
 kubectl apply -f k8s/grafana/dashboards-configmap.yaml
@@ -100,28 +104,61 @@ are two separate Keycloak processes with independent databases — a user
 enrolled in one's TOTP has no credential in the other. `k8s/secrets.env`
 is deliberately pointed at the Podman instance for this reason.
 
-**The cert problem.** The Podman Keycloak's TLS cert SAN is
-`{localhost, keycloak, 127.0.0.1}` — confirmed via `openssl s_client`.
-It does **not** cover the VM's LAN IP (`DENYLIST_ENTRY_24`). Reaching it from
-a normal (non-hostNetwork) pod means connecting via that LAN IP, which
-fails TLS hostname verification against this cert. Three options existed:
-1. Reissue the cert with the LAN IP as an additional SAN — the correct
-   long-term fix, but that cert lives in keycloak-iam-lab's Secret, not
-   this repo, and reissuing it affects every consumer of that Keycloak
-   instance across the portfolio. Not done here.
-2. Skip TLS verification (`verify=False`) for in-cluster callers — quietly
-   weakens security to work around a naming mismatch. Rejected.
-3. **`hostNetwork: true`** on every workload that talks to Keycloak
-   (dashboard, certifier Job, oauth2-proxy) so `https://localhost:8443`
-   means the same thing inside the pod as it does on the VM's shell,
-   matching the cert's SAN exactly with no cert changes and no weakened
-   verification.
+**The cert problem, and how it was actually fixed.** The Podman
+Keycloak's TLS cert SAN was originally `{localhost, keycloak, 127.0.0.1}`
+— confirmed via `openssl s_client` — and did not cover the VM's LAN IP
+(`DENYLIST_ENTRY_24`). Reaching it from a normal pod meant connecting via
+that LAN IP, which failed TLS hostname verification. The first pass at
+this build worked around it with `hostNetwork: true` on every workload
+that talks to Keycloak — a real regression against the network isolation
+this cluster otherwise has, correctly called out and fixed as a follow-up
+rather than left in place. The actual fix:
 
-Went with (3). Tradeoff, stated plainly: `hostNetwork` pods lose network
-namespace isolation and this whole approach doesn't survive a move to a
-multi-node cluster (same caveat as the SQLite RWO-sharing decision below —
-this build leans on "single-node lab" more than once). Revisit with (1)
-if this cluster ever grows past one node.
+1. **Reissued the leaf cert**, signed by the same existing
+   `FintechLab-CA` (`keycloak-iam-lab/certs/ca.crt` / `ca.key` — the CA
+   key was still on disk, so this didn't require re-distributing a new CA
+   trust anchor to anything that already trusts `ca.crt`, including
+   `grc-access-ai/certs/kc_ca.crt`). New SAN:
+   `DNS:localhost, DNS:keycloak, DNS:rhel10-iam.local, IP:127.0.0.1, IP:DENYLIST_ENTRY_24`.
+   Same subject, same key size (2048-bit RSA), same 1-year validity
+   pattern as the cert it replaced. Old cert/key backed up outside the
+   git repo tree (`~/keycloak-cert-backups/`, not `certs/backup-*/` —
+   `.gitignore`'s `certs/*.key` pattern doesn't match a nested
+   `certs/backup-*/keycloak.key`, so keeping it inside the repo tree
+   risked a private key landing in git).
+2. **Installed at the same mount paths** the Podman container already
+   uses (`certs/keycloak.crt`, `certs/keycloak.key`), then
+   `podman restart keycloak`. One real hiccup during this: the new key
+   was initially written `chmod 600` (matching normal private-key
+   hygiene), which broke rootless Podman's UID-mapped bind mount —
+   Keycloak's container process couldn't read it
+   (`AccessDeniedException /opt/keycloak/conf/keycloak.key`), and the
+   container crash-looped under `systemctl --user`'s `Restart=on-failure`
+   until the permission was corrected to `644`, matching what the
+   original file actually had.
+3. **Verified from inside the k3s pod network**, not just the host —
+   `kubectl run` a throwaway pod, `openssl s_client -CAfile ca.crt`
+   against `DENYLIST_ENTRY_24:8443`: `Verify return code: 0 (ok)`. Confirmed
+   again with a plain `curl --cacert ca.crt` (no `-k`): `HTTP 200`. Both
+   from a pod inside the `keycloak` namespace's network, not the VM shell.
+
+With that in place, `hostNetwork: true` and
+`dnsPolicy: ClusterFirstWithHostNet` were removed from
+`dashboard/deployment.yaml`, `certifier/job.yaml`, and
+`ingress/oauth2-proxy.yaml`, and `KC_URL` (and oauth2-proxy's
+`--oidc-issuer-url`) now point at `https://DENYLIST_ENTRY_24:8443` instead of
+`https://localhost:8443`. All three workloads go through normal Service
+networking again — no host network namespace sharing.
+
+**Residual caveat, stated plainly:** this still hardcodes the VM's
+current LAN IP rather than a stable DNS name. If the VM's IP changes
+(DHCP renewal, different network), `KC_URL` and the oauth2-proxy issuer
+URL need updating, and the cert would need reissuing again to add the new
+IP as a SAN (or switching to the `DNS:rhel10-iam.local` SAN already
+present, if that ever resolves from the pod network — untested, since
+CoreDNS's upstream resolution of `.local` mDNS names isn't guaranteed).
+Not a portability problem the multi-node caveat below has, just a
+static-IP-in-config smell worth knowing about.
 
 ## Design decisions and why
 
@@ -166,21 +203,23 @@ if this cluster ever grows past one node.
   every request. `/oauth2/*` paths route directly to oauth2-proxy for the
   actual login/callback/logout handshake.
 
-## Ingress + OIDC gate — real OIDC, with one manual step outstanding
+## Ingress + OIDC gate — real OIDC
 
 Used the **existing** `oidc-web-app` client (realm `fintech-lab`) as the
-OIDC provider — this was "straightforward" in that no new IdP or client
-needed to be created, and reachability was solved by the `hostNetwork`
-decision above. It was **not** fully turnkey:
+OIDC provider — no new IdP or client needed, and reachability is now
+solved properly (reissued cert + normal Service networking, above) rather
+than worked around.
 
-> **Needs a decision / manual step before the walkthrough:** the
-> `oidc-web-app` client's Valid Redirect URIs in Keycloak need
-> `https://grc-dashboard.localhost/oauth2/callback` added, or login will
-> fail at the redirect step. This wasn't done as part of this build pass
-> because it's a change to a client shared across the portfolio (per the
-> repo's own README, other projects reference the same realm), not
-> something scoped to grc-access-ai alone — flagging for your sign-off
-> rather than silently editing a shared client.
+**Redirect URI added, additive only.** `oidc-web-app`'s Valid Redirect
+URIs previously had one entry (`https://localhost:3000/*`, presumably
+used by another portfolio project). Added
+`https://grc-dashboard.localhost/oauth2/callback` alongside it via the
+Admin REST API — confirmed both URIs present after the update, nothing
+removed:
+```
+before: ['https://localhost:3000/*']
+after:  ['https://grc-dashboard.localhost/oauth2/callback', 'https://localhost:3000/*']
+```
 
 Host chosen: `grc-dashboard.localhost` — resolves to `127.0.0.1` in any
 modern browser without `/etc/hosts` edits (RFC 6761), the same reasoning
@@ -203,12 +242,21 @@ copied blindly:
   **Prometheus** — genuine live operational metrics with no equivalent
   in the DB at all (the schema doesn't store per-call timing).
 
-**Caveat, not yet resolved:** campaigns run via `k8s/certifier/job.yaml`
-execute in an ephemeral pod that's gone before Prometheus's next scrape.
-Only campaigns triggered through the dashboard's `/api/launch` (a stable,
-long-running scrape target) show up in the Prometheus-backed panels
-today. A Pushgateway would close this gap for Job-triggered runs — not
-implemented this pass.
+**Resolved:** campaigns run via `k8s/certifier/job.yaml` execute in an
+ephemeral pod that's gone before Prometheus's next scrape, so a
+`pushgateway/` Deployment was added (`k8s/prometheus/pushgateway.yaml`)
+and the Job now calls `cert_engine.push_metrics()` right after
+`launch_campaign()` returns (order matters — see the comment on
+`push_metrics()`). Prometheus scrapes the Pushgateway as a second target
+with `honor_labels: true` so the pushed `job="grc_certifier_job"` label
+survives. The dashboard's own `/api/launch` path deliberately does **not**
+push — it's a long-running, normally-scrapable target, and pushing from
+both places would double-report the same metrics (the exact anti-pattern
+the Prometheus docs warn against Pushgateway being used for). Verified
+locally end-to-end before wiring into the manifests: a throwaway
+Pushgateway container, real metric values pushed, confirmed present at
+its `/metrics` endpoint with the correct `job` label — not just that the
+push call didn't raise.
 
 **Not yet verified against live data** — unlike Wave 1's Keycloak
 dashboard (whose panels were confirmed against a real triggered login),
@@ -218,19 +266,23 @@ build pass only; verification is walkthrough-stage work.
 
 ## Known gaps / decisions needed before the walkthrough
 
-1. **`oidc-web-app` redirect URI** (above) — needs adding in Keycloak
-   before the OIDC gate will actually complete a login.
+1. ~~`oidc-web-app` redirect URI~~ — **done.** Added additively, existing
+   `https://localhost:3000/*` entry untouched.
 2. **`/api/launch` still runs in-process**, not via the new Job — decide
    whether to refactor this wave or leave it (RBAC + `kubernetes` client
    needed either way).
-3. **No Pushgateway** — Job-triggered campaign runs won't show up in the
-   Bedrock latency/duration/error panels, only dashboard-triggered ones.
+3. ~~No Pushgateway~~ — **done.** Job-triggered campaign runs now push to
+   `k8s/prometheus/pushgateway.yaml` on completion; verified end-to-end
+   locally before wiring in.
 4. **Grafana dashboard panels are unverified against live data** — needs
    a real deploy + a real campaign run to confirm the SQL and PromQL
    queries actually render correctly.
-5. **Jenkinsfile's Deploy stage assumes the three Secrets already exist**
-   in `grc-p1` (created manually per "Reproducing this from scratch"
-   above) — the pipeline doesn't create them, matching this repo's
-   existing "no secrets in source control, `.env` never in CI" posture.
-6. **`hostNetwork: true` is a single-node-only simplification** — see
-   "Cross-project access model" above. Fine for this lab, not portable.
+5. **Jenkinsfile's Deploy stage assumes the Secrets already exist** in
+   `grc-p1` (created manually per "Reproducing this from scratch" above)
+   — the pipeline doesn't create them, matching this repo's existing "no
+   secrets in source control, `.env` never in CI" posture.
+6. ~~`hostNetwork: true` workaround~~ — **fixed.** Podman Keycloak's cert
+   reissued with the LAN IP as a SAN (see "Cross-project access model"),
+   normal pod networking restored. Residual smell: `KC_URL` hardcodes the
+   VM's current LAN IP (`DENYLIST_ENTRY_24`), which would need updating (and
+   the cert reissuing again) if that IP ever changes.
