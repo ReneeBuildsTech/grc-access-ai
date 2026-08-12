@@ -286,3 +286,27 @@ build pass only; verification is walkthrough-stage work.
    normal pod networking restored. Residual smell: `KC_URL` hardcodes the
    VM's current LAN IP (`DENYLIST_ENTRY_24`), which would need updating (and
    the cert reissuing again) if that IP ever changes.
+7. **SQLite concurrency between the Job path and the dashboard's
+   in-process path is a real but low-severity gap, mitigated not solved.**
+   `k8s/certifier/job.yaml` and the dashboard's `/api/launch` both write
+   `cert_evidence.db` on the same PVC. Investigated before deciding on a
+   fix: SQLite's own transaction/locking protocol makes corruption from
+   this **not possible** — each campaign's writes are atomic commits, and
+   a same-instant collision can only ever produce a clean
+   `sqlite3.OperationalError`, never an interleaved/partial write. Worst
+   case is a failed campaign run, not bad data. What's actually in place
+   now: `timeout=5.0` is explicit at all 4 `sqlite3.connect()` call sites
+   (was previously an unexamined Python default, same value, now
+   documented) giving ~5s of automatic retry before either side raises;
+   the Job's inline command catches `sqlite3.OperationalError` specifically
+   (distinguishing "lock timeout, likely concurrent campaign" from other
+   failures) and exits non-zero so `backoffLimit: 1` still applies as a
+   backstop; the dashboard's existing `except Exception` on `/api/launch`
+   already covered its side. Deliberately **not** implemented: WAL mode, a
+   retry loop, or a K8s-level lock (Lease object or similar) — the actual
+   risk here (an occasional failed run under a same-instant collision,
+   recoverable by re-triggering) doesn't justify that engineering weight
+   for Wave 1. Real fix is item 2 above — Wave 2's planned Job-dispatch
+   refactor (route `/api/launch` through the Kubernetes API instead of
+   calling `launch_campaign()` in-process) removes the second write path
+   entirely, which removes this constraint rather than just mitigating it.

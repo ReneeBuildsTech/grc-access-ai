@@ -5,7 +5,9 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).resolve().parent.parent / '.env')
 DB_PATH = os.getenv('DB_PATH')
 
-conn = sqlite3.connect(DB_PATH)
+# timeout=5.0: explicit, not accidental - see the comment on the
+# connect() call in certifier/cert_engine.py's launch_campaign() for why.
+conn = sqlite3.connect(DB_PATH, timeout=5.0)
 cur  = conn.cursor()
 
 cur.executescript('''

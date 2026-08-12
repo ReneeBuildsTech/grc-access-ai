@@ -148,7 +148,14 @@ def launch_campaign(campaign_name: str) -> int:
     if not records:
         raise RuntimeError('No users returned from Keycloak.')
 
-    conn = sqlite3.connect(DB_PATH)
+    # timeout=5.0 makes explicit what was previously just Python's sqlite3
+    # default. Documented here because it matters concretely for this repo:
+    # this Job path and the dashboard's in-process /api/launch both write
+    # cert_evidence.db (see k8s/README.md known-gaps), so a same-instant
+    # collision gets up to 5s of automatic retry before either side raises
+    # sqlite3.OperationalError. Not a real fix - the dashboard's launch
+    # route and this Job's caller both already handle that error.
+    conn = sqlite3.connect(DB_PATH, timeout=5.0)
     cur  = conn.cursor()
 
     cols     = {row[1] for row in cur.execute('PRAGMA table_info(cert_decisions)')}

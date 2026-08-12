@@ -44,7 +44,9 @@ Launch New Campaign</button>
 
 @app.route('/')
 def index():
-    conn = sqlite3.connect(DB_PATH)
+    # timeout=5.0: explicit, not accidental - see the comment on the
+    # connect() call in cert_engine.py's launch_campaign() for why.
+    conn = sqlite3.connect(DB_PATH, timeout=5.0)
     cur  = conn.cursor()
     try:
         decisions = cur.execute('''
@@ -74,7 +76,9 @@ def metrics():
 
 @app.route('/api/decisions')
 def api_decisions():
-    conn = sqlite3.connect(DB_PATH)
+    # timeout=5.0: explicit, not accidental - see the comment on the
+    # connect() call in cert_engine.py's launch_campaign() for why.
+    conn = sqlite3.connect(DB_PATH, timeout=5.0)
     rows = conn.cursor().execute('''
         SELECT d.username, d.role, d.mfa_status, d.ai_decision, d.created_at
         FROM cert_decisions d ORDER BY d.id DESC LIMIT 100

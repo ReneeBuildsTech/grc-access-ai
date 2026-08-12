@@ -45,12 +45,24 @@ spec:
             - python3
             - -c
             - |
-              import sys
+              import sys, sqlite3
               from certifier.cert_engine import launch_campaign, push_metrics
               name = sys.argv[1] if len(sys.argv) > 1 else 'Campaign-K8s-Job'
-              cid = launch_campaign(name)
-              push_metrics()
-              print(f'Campaign {cid} complete')
+              try:
+                  cid = launch_campaign(name)
+                  push_metrics()
+                  print(f'Campaign {cid} complete')
+              except sqlite3.OperationalError as e:
+                  # This Job and the dashboard's in-process /api/launch both
+                  # write cert_evidence.db - see k8s/README.md known-gaps
+                  # for the concurrency constraint. "database is locked"
+                  # here almost always means they collided; anything else
+                  # from OperationalError is a genuine DB problem.
+                  print(f'DB write failed - likely a lock timeout from a concurrent campaign (dashboard or another Job run): {e}')
+                  sys.exit(1)
+              except Exception as e:
+                  print(f'Campaign failed: {e}')
+                  sys.exit(1)
           envFrom:
             - secretRef:
                 name: grc-aws-credentials
