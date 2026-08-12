@@ -276,7 +276,12 @@ build pass only; verification is walkthrough-stage work.
    locally before wiring in.
 4. **Grafana dashboard panels are unverified against live data** — needs
    a real deploy + a real campaign run to confirm the SQL and PromQL
-   queries actually render correctly.
+   queries actually render correctly. Also needs confirming that
+   `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS=frser-sqlite-datasource`
+   (added alongside `GF_INSTALL_PLUGINS`) actually gets Panel 1's SQLite
+   datasource to resolve — `frser-sqlite-datasource` is unsigned, and
+   `GF_INSTALL_PLUGINS` alone downloads it but doesn't get Grafana to load
+   it without this allow-list.
 5. **Jenkinsfile's Deploy stage assumes the Secrets already exist** in
    `grc-p1` (created manually per "Reproducing this from scratch" above)
    — the pipeline doesn't create them, matching this repo's existing "no
@@ -310,3 +315,30 @@ build pass only; verification is walkthrough-stage work.
    refactor (route `/api/launch` through the Kubernetes API instead of
    calling `launch_campaign()` in-process) removes the second write path
    entirely, which removes this constraint rather than just mitigating it.
+8. **Panels 2, 3, and 4's PromQL blends dashboard-scraped and
+   Pushgateway-sourced data with no way to distinguish them, and the
+   Pushgateway side doesn't behave like a real Prometheus counter.**
+   `grc_bedrock_call_duration_seconds`, `grc_campaign_duration_seconds`,
+   and `grc_bedrock_call_errors_total` are all registered in the same
+   default `prometheus_client` registry, so they show up from both the
+   `grc-dashboard` scrape target (dashboard-triggered runs, a genuinely
+   live incrementing series) and the `pushgateway` scrape target
+   (Job-triggered runs, pushed once per Job completion). None of the
+   three queries have a `job=` filter, so `sum(...) by (le)` /
+   `sum(rate(...))` blends both into one number with no way to tell which
+   contributed. Separately, Pushgateway serves the same last-pushed value
+   on every scrape until the next push overwrites it — `rate()` needs a
+   genuinely changing series to mean anything, so the Job-triggered
+   contribution shows up as a brief spike right after each Job run and
+   ~0 the rest of the time, not a smooth trend like the dashboard-scraped
+   series. Documented on each panel's `description` field rather than
+   fixed — the real fix is the same Wave 2 Job-dispatch refactor as item
+   2/7: once `/api/launch` dispatches a real K8s Job instead of running
+   in-process, Job-triggered runs could report through that Job's own
+   scrapeable `/metrics` (if it stayed alive long enough) or a properly
+   time-scoped push, rather than through Pushgateway's
+   push-once-and-go-stale pattern. Splitting the queries with an explicit
+   `job=` filter per panel was considered and rejected for Wave 1 — it
+   would only partially fix this (the rate() staleness issue is separate
+   and unaffected by label filtering) for more manifest complexity than
+   this wave's actual usage (infrequent Job-triggered runs) justifies.

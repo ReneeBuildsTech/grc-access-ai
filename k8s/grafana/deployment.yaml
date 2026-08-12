@@ -40,6 +40,17 @@ spec:
           env:
             - name: GF_INSTALL_PLUGINS
               value: frser-sqlite-datasource
+            - name: GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS
+              # frser-sqlite-datasource is community-maintained and
+              # unsigned. GF_INSTALL_PLUGINS only downloads it — Grafana
+              # 7.x+ (including the 11.3.1 image used here) refuses to
+              # actually load an unsigned plugin at runtime without this
+              # explicit allow-list, so Panel 1's datasource would fail to
+              # resolve without it. Not yet confirmed against a live
+              # Grafana - needs checking once the cluster is up (see
+              # k8s/README.md "Grafana dashboard panels are unverified
+              # against live data").
+              value: frser-sqlite-datasource
             - name: GF_SECURITY_ADMIN_USER
               value: admin
             - name: GF_SECURITY_ADMIN_PASSWORD
