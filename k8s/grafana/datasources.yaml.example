@@ -10,8 +10,10 @@ datasources:
     access: proxy
     url: http://prometheus.grc-p1.svc.cluster.local:9090
     isDefault: true
+    uid: prometheus
   - name: Cert Evidence (SQLite)
     type: frser-sqlite-datasource
     access: proxy
+    uid: cert-evidence-sqlite
     jsonData:
       path: /data/cert-db/cert_evidence.db

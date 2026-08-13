@@ -17,7 +17,7 @@
         {
           "refId": "A",
           "queryType": "table",
-          "rawQueryText": "SELECT date(created_at) as time, SUM(CASE WHEN ai_decision='CERTIFY' THEN 1 ELSE 0 END) as CERTIFY, SUM(CASE WHEN ai_decision='REVOKE' THEN 1 ELSE 0 END) as REVOKE FROM cert_decisions GROUP BY date(created_at) ORDER BY time"
+          "rawQueryText": "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', date(created_at)) as time, SUM(CASE WHEN ai_decision='CERTIFY' THEN 1 ELSE 0 END) as CERTIFY, SUM(CASE WHEN ai_decision='REVOKE' THEN 1 ELSE 0 END) as REVOKE FROM cert_decisions GROUP BY date(created_at) ORDER BY time"
         }
       ],
       "fieldConfig": {
