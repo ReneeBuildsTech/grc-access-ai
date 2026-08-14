@@ -39,7 +39,7 @@ spec:
       restartPolicy: Never
       containers:
         - name: cert-engine
-          image: grc-access-ai:latest
+          image: localhost/grc-access-ai:latest
           imagePullPolicy: IfNotPresent
           command:
             - python3

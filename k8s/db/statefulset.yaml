@@ -68,7 +68,7 @@ spec:
         # db/init_db.py is idempotent (CREATE TABLE IF NOT EXISTS) —
         # matches the repo's own "safe to re-run" documentation.
         - name: init-schema
-          image: grc-access-ai:latest
+          image: localhost/grc-access-ai:latest
           imagePullPolicy: IfNotPresent
           command: ["python3", "db/init_db.py"]
           env:
