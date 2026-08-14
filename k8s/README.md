@@ -213,17 +213,22 @@ than worked around.
 **Redirect URI added, additive only.** `oidc-web-app`'s Valid Redirect
 URIs previously had one entry (`https://localhost:3000/*`, presumably
 used by another portfolio project). Added
-`https://grc-dashboard.localhost/oauth2/callback` alongside it via the
+`https://grc-dashboard.lab/oauth2/callback` alongside it via the
 Admin REST API — confirmed both URIs present after the update, nothing
 removed:
 ```
 before: ['https://localhost:3000/*']
-after:  ['https://grc-dashboard.localhost/oauth2/callback', 'https://localhost:3000/*']
+after:  ['https://grc-dashboard.lab/oauth2/callback', 'https://localhost:3000/*']
 ```
 
-Host chosen: `grc-dashboard.localhost` — resolves to `127.0.0.1` in any
-modern browser without `/etc/hosts` edits (RFC 6761), the same reasoning
-keycloak-iam-lab used for Keycloak's `hostname: localhost`.
+Host chosen: `grc-dashboard.lab` — not `grc-dashboard.localhost` as
+originally planned. Windows' DNS client hardcodes `*.localhost` to
+`127.0.0.1` regardless of hosts-file content (RFC 6761 behavior baked
+into the OS resolver), which broke reaching the dashboard from a
+Windows browser even though the underlying Traefik/oauth2-proxy routing
+was confirmed correct via a direct-IP + Host-header test (got the
+expected 401). `grc-dashboard.lab` needs an explicit hosts-file entry
+pointing at the k3s node's LAN IP, but resolves correctly cross-platform.
 
 ## Grafana dashboard — a note on data source per panel
 

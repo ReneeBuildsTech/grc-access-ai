@@ -6,7 +6,7 @@
 # frictionless though; flagged explicitly:
 #
 #   The oidc-web-app client's Valid Redirect URIs need
-#   `https://grc-dashboard.localhost/oauth2/callback` added before login
+#   `https://grc-dashboard.lab/oauth2/callback` added before login
 #   will actually complete. That's a Keycloak realm-config change, which
 #   this build pass deliberately did not make (it touches a client shared
 #   across the portfolio, not just this repo) - needs a decision before
@@ -39,7 +39,7 @@ spec:
             - --oidc-issuer-url=https://DENYLIST_ENTRY_24:8443/realms/fintech-lab
             - --provider-ca-file=/etc/grc/certs/kc_ca.crt
             - --client-id=oidc-web-app
-            - --redirect-url=https://grc-dashboard.localhost/oauth2/callback
+            - --redirect-url=https://grc-dashboard.lab/oauth2/callback
             - --email-domain=fintech-lab.local
             - --http-address=0.0.0.0:4180
             - --reverse-proxy=true
@@ -48,6 +48,16 @@ spec:
                                        # sends real traffic straight to
                                        # grc-dashboard, not through here.
             - --cookie-secure=true
+            # oauth2-proxy rejects OIDC logins by default when the ID
+            # token's email_verified claim is false (Keycloak doesn't
+            # set it true unless the user completes an email
+            # verification flow, which nothing in this lab triggers).
+            # Fine to relax here: users authenticate directly against
+            # Keycloak and are TOTP-enrolled, so email_verified isn't a
+            # meaningful trust signal in this setup the way it is for a
+            # public-facing app (where it's normally what blocks
+            # account-enumeration/typo signups).
+            - --insecure-oidc-allow-unverified-email=true
           envFrom:
             - secretRef:
                 name: grc-app-config # OAUTH2_PROXY_CLIENT_SECRET, OAUTH2_PROXY_COOKIE_SECRET

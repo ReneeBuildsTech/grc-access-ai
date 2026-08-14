@@ -1,8 +1,12 @@
-# Host chosen: grc-dashboard.localhost — *.localhost resolves to 127.0.0.1
-# in every modern browser/OS resolver without /etc/hosts edits (RFC 6761),
-# same reasoning keycloak-iam-lab used for Keycloak's own `hostname:
-# localhost`. Traefik is k3s's bundled default ingress controller — same
-# one fronting (or rather, not yet fronting - see k8s/README.md) Keycloak.
+# Host chosen: grc-dashboard.lab — NOT grc-dashboard.localhost anymore.
+# Windows' DNS client hardcodes *.localhost to 127.0.0.1 regardless of
+# hosts-file content (RFC 6761 behavior baked into the OS resolver, not
+# overridable), which broke reaching this from a Windows browser even
+# though Traefik/oauth2-proxy routing itself was confirmed correct via a
+# direct-IP + Host-header test. grc-dashboard.lab requires an explicit
+# hosts-file entry pointing at the k3s node's LAN IP, but actually works
+# cross-platform. Traefik is k3s's bundled default ingress controller —
+# same one fronting (or rather, not yet fronting - see k8s/README.md) Keycloak.
 #
 # Two routes, not one:
 #   - /oauth2/* -> oauth2-proxy directly (login start, callback, sign-out
@@ -22,6 +26,39 @@ spec:
       - X-Auth-Request-User
       - X-Auth-Request-Email
 ---
+# forwardAuth alone is not enough: it calls oauth2-proxy's /oauth2/auth,
+# which correctly returns 202 for an authenticated request or 401 for an
+# unauthenticated one, but Traefik's ForwardAuth just passes that bare
+# 401 straight through to the browser — no redirect to the login page.
+# That's a known, documented gap in the Traefik+oauth2-proxy ForwardAuth
+# pattern (see oauth2-proxy's own Traefik integration docs). This
+# `errors` Middleware is what closes it: it catches the 401-403 the
+# forwardAuth check produces and proxies to oauth2-proxy's
+# /oauth2/start?rd={url} endpoint instead, which is the endpoint that
+# actually issues the redirect to Keycloak's login page. Without this,
+# the ForwardAuth 401 is exactly the bug just diagnosed.
+#
+# statusRewrites: 401->302 below — per oauth2-proxy/oauth2-proxy#3359,
+# without this some browsers render the query-redirected response as a
+# bare "Found." link instead of auto-following it to Keycloak's login
+# page; rewriting the status to 302 is the documented fix, not the
+# cause (earlier comment here had this backwards).
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: grc-oauth2-errors
+  namespace: grc-p1
+spec:
+  errors:
+    status:
+      - "401-403"
+    service:
+      name: oauth2-proxy
+      port: 4180
+    query: "/oauth2/start?rd={url}"
+    statusRewrites:
+      "401": 302
+---
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
@@ -33,14 +70,25 @@ spec:
   tls: {} # k3s Traefik's default self-signed cert - fine for a lab; swap
           # for a real Secret if this ever needs a trusted cert.
   routes:
-    - match: Host(`grc-dashboard.localhost`) && PathPrefix(`/oauth2`)
+    - match: Host(`grc-dashboard.lab`) && PathPrefix(`/oauth2`)
       kind: Rule
       services:
         - name: oauth2-proxy
           port: 4180
-    - match: Host(`grc-dashboard.localhost`)
+    - match: Host(`grc-dashboard.lab`)
       kind: Rule
+      # Order matters, and it's the opposite of what you'd guess:
+      # middlewares[0] is OUTERMOST, wrapping everything listed after it
+      # (and the service). errors must come first/outermost so it wraps
+      # forwardauth — that way when forwardauth's own /oauth2/auth check
+      # fails and terminates the chain with a 401, errors (wrapping it)
+      # is what catches that 401 and redirects to /oauth2/start. Listed
+      # the other way around, forwardauth is outermost, terminates the
+      # chain itself on 401, and never delegates down to errors at all —
+      # that's the bug this order fixes (bare 401 passthrough, no
+      # redirect to login).
       middlewares:
+        - name: grc-oauth2-errors
         - name: grc-oauth2-forwardauth
       services:
         - name: grc-dashboard
