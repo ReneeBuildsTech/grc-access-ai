@@ -78,8 +78,19 @@ pipeline {
                     # containerd socket mounted in directly. --address
                     # points ctr at that socket explicitly since it's not
                     # the default one the standalone binary expects.
-                    docker save ${IMAGE_NAME}:${IMAGE_TAG} | ctr --address /run/k3s/containerd/containerd.sock images import -
-                    docker save ${IMAGE_NAME}:latest      | ctr --address /run/k3s/containerd/containerd.sock images import -
+                    #
+                    # -n k8s.io is required: ctr defaults to the "default"
+                    # containerd namespace, but kubelet only ever reads
+                    # from "k8s.io". Without this flag the image imports
+                    # successfully but is invisible to kubelet, which then
+                    # falls back to a real network pull for "localhost/..."
+                    # — and on this node that always fails, since k3s's
+                    # Traefik LoadBalancer service DNATs all port 443
+                    # traffic (including from localhost) to itself,
+                    # answering with a 500/503 instead of a real registry
+                    # response. Confirmed live via a stuck ImagePullBackOff.
+                    docker save ${IMAGE_NAME}:${IMAGE_TAG} | ctr --address /run/k3s/containerd/containerd.sock -n k8s.io images import -
+                    docker save ${IMAGE_NAME}:latest      | ctr --address /run/k3s/containerd/containerd.sock -n k8s.io images import -
                 '''
             }
         }
