@@ -54,14 +54,32 @@ pipeline {
         stage('Build') {
             steps {
                 sh '''
-                    docker build -t ${IMAGE_NAME}:${IMAGE_TAG} -t ${IMAGE_NAME}:latest .
+                    # BuildKit's default docker-container driver builds in an
+                    # isolated builder and does not load the result into
+                    # Docker's local image store on its own (confirmed via
+                    # build log: "No output specified with docker-container
+                    # driver... to load image into docker use --load").
+                    # Without --load, the docker save below fails with
+                    # "image not known".
+                    docker build --load -t ${IMAGE_NAME}:${IMAGE_TAG} -t ${IMAGE_NAME}:latest .
                     # No registry in this single-node k3s lab — import the
                     # image straight into k3s's containerd instead of
                     # pushing anywhere. If a registry gets added later,
                     # replace this with `docker push` + an image pull
                     # secret in the deploy manifests.
-                    docker save ${IMAGE_NAME}:${IMAGE_TAG} | sudo k3s ctr images import -
-                    docker save ${IMAGE_NAME}:latest      | sudo k3s ctr images import -
+                    # No sudo: the Jenkins container already runs as root
+                    # (documented tradeoff, see build log), and sudo isn't
+                    # installed in the image, so `sudo k3s ctr ...` fails
+                    # with "sudo: not found".
+                    #
+                    # No k3s binary either — the Jenkins container only has
+                    # the standalone containerd/ctr CLI installed (lighter
+                    # weight than the full k3s binary), with k3s's actual
+                    # containerd socket mounted in directly. --address
+                    # points ctr at that socket explicitly since it's not
+                    # the default one the standalone binary expects.
+                    docker save ${IMAGE_NAME}:${IMAGE_TAG} | ctr --address /run/k3s/containerd/containerd.sock images import -
+                    docker save ${IMAGE_NAME}:latest      | ctr --address /run/k3s/containerd/containerd.sock images import -
                 '''
             }
         }
