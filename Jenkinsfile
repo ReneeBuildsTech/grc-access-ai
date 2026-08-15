@@ -101,7 +101,12 @@ pipeline {
                     kubectl apply -f k8s/grafana/dashboards-configmap.yaml -f k8s/grafana/deployment.yaml
                     kubectl apply -f k8s/ingress/oauth2-proxy.yaml -f k8s/ingress/traefik-route.yaml
 
-                    kubectl -n ${NAMESPACE} set image deployment/grc-dashboard dashboard=${IMAGE_NAME}:${IMAGE_TAG}
+                    # Podman-built local images land in containerd as
+                    # localhost/${IMAGE_NAME}, not the bare name (confirmed
+                    # via ctr images ls and a live ImagePullBackOff without
+                    # this prefix) — matches the localhost/ convention
+                    # already used in deployment.yaml's static manifest.
+                    kubectl -n ${NAMESPACE} set image deployment/grc-dashboard dashboard=localhost/${IMAGE_NAME}:${IMAGE_TAG}
                     kubectl -n ${NAMESPACE} rollout status deployment/grc-dashboard --timeout=120s
                 '''
             }
