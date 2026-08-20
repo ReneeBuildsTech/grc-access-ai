@@ -121,6 +121,30 @@ this host, confirmed via keycloak-iam-lab's parallel check of the
 `k3s.service` unit — no `--disable-network-policy`), not just
 applied-and-assumed.
 
+## Postgres image tag pin (2026-08-20) — confirmed not applicable
+
+Wave 2 also called for pinning the floating Postgres image tag (e.g.
+`postgres:16` → `postgres:16.4`) to whatever version is actually
+running, in both keycloak-iam-lab and this repo. Checked rather than
+assumed: this repo has no Postgres anywhere.
+
+`k8s/db/statefulset.yaml` — SQLite, not Postgres. The `cert-db`
+StatefulSet exists purely to own a stable, named PVC
+(`cert-db-data-cert-db-0`) that `dashboard/deployment.yaml` and
+`certifier/job.yaml` both mount directly to read/write the same
+`cert_evidence.db` file; its container is a plain `busybox:1.36` doing
+`sleep infinity` to hold the mount open and initialize permissions —
+there's no database server process, and no Postgres image reference in
+this repo at all (confirmed via a repo-wide grep). See that manifest's
+own header comment for the full reasoning on why SQLite here and the
+known multi-writer constraint it carries.
+
+**No action taken here** — the Postgres pin work happened entirely in
+keycloak-iam-lab's `docs/WAVE2_BUILD_LOG.md` §11, including the
+verification that the new pinned tag (`postgres:16.15`) resolves to the
+exact same image content already running (not just the same version
+string), before applying it there.
+
 ## Open items
 
 - **Namespace-wide default-deny for `grc-p1`** — explicitly deferred
