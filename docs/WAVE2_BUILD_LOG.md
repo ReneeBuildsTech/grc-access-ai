@@ -145,8 +145,115 @@ verification that the new pinned tag (`postgres:16.15`) resolves to the
 exact same image content already running (not just the same version
 string), before applying it there.
 
+## Alertmanager routing via SNS (2026-08-20)
+
+Companion work to keycloak-iam-lab's Wave 2 §13 — this repo's half of
+the infra-level alerting build. Full investigation (this repo's own SNS
+pattern, confirmed as the template to replicate) and architecture
+decisions live in that repo's build log; this section covers what
+changed here specifically.
+
+### What this repo's SNS pattern taught the shared build
+
+This repo's own `certifier/cert_engine.py` was the reference
+implementation checked before building anything: plain AWS access-key
+Secret (`grc-aws-credentials`) via `envFrom`, `boto3.client('sns',
+region_name=...)` relying on the default credential chain (no explicit
+keys in code), `sns.publish(TopicArn=..., Subject='[GRC P1] ...',
+Message=...)`. Alertmanager's new `sns_configs` receiver
+(keycloak-iam-lab) mirrors this exactly — `sigv4.region` set but
+`access_key`/`secret_key` deliberately omitted so it picks up env vars
+the same way this repo's own boto3 client does.
+
+The existing `okta-siem-alerts` SNS topic this repo already publishes
+REVOKE alerts to turned out to be a **pre-existing, shared,
+cross-project topic** — not created fresh for GRC P1 (confirmed via
+`aws sns get-topic-attributes`/`list-subscriptions-by-topic`). Per the
+confirmed decision, the new Wave 2 infra alerts go to a **separate**,
+newly-created topic (`wave2-infra-alerts`) instead — this repo's
+existing REVOKE-alert path via `cert_engine.py` is untouched, still
+publishes to `okta-siem-alerts` exactly as before.
+
+### Built here
+
+- **`k8s/prometheus/rules-configmap.yaml`** (new): `PodCrashLooping`
+  (shared pattern with keycloak-iam-lab, scoped to `namespace="grc-p1"`
+  via the rule's own label matcher), `JobFailed`
+  (`kube_job_status_failed{namespace="grc-p1"} > 0`, covers
+  `k8s/certifier/job.yaml`'s `grc-campaign-run` Job), and
+  `BedrockErrorSpike` (`increase(grc_bedrock_call_errors_total[15m]) >=
+  3` — this repo's own pre-existing metric, instrumented before Wave 2,
+  now actually alerted on for the first time).
+- **`k8s/prometheus/configmap.yaml`**: added `rule_files`,
+  `alerting.alertmanagers` pointed at keycloak-iam-lab's shared
+  Alertmanager (`alertmanager.keycloak.svc.cluster.local:9093`,
+  cross-namespace), and a `kube-state-metrics` scrape job
+  (`kube-state-metrics.keycloak.svc.cluster.local:8080`, also
+  cross-namespace — that exporter doesn't exist in this repo, it's
+  shared infra living in keycloak-iam-lab) with
+  `metric_relabel_configs` keeping only `namespace="grc-p1"` series.
+  Verified live via PromQL after deploy: `kube_job_status_failed`
+  returned `namespace=["grc-p1"]` only, not the `kube-system`
+  helm-install jobs also present in the raw kube-state-metrics feed —
+  the relabel scoping genuinely works, not just configured.
+- **`k8s/README.md`**: reproduction steps updated to apply
+  `rules-configmap.yaml` alongside the existing Prometheus apply step,
+  with an explicit note that the alerting/rule_files config depends on
+  keycloak-iam-lab's Alertmanager + kube-state-metrics being deployed
+  first (cross-repo dependency, not obvious from this repo alone).
+
+No NetworkPolicy changes needed on this side: this repo's Prometheus
+was never scoped by any NetworkPolicy (deliberately left untouched —
+see the earlier NetworkPolicy section above), so cross-namespace
+egress to the shared Alertmanager/kube-state-metrics just works. The
+new ingress allow-rule lives entirely on keycloak-iam-lab's side
+(`alertmanager-network-policy`, scoped to accept from this namespace's
+Prometheus specifically).
+
+### RollingUpdate deadlock bug — found and fixed here too
+
+Same structural bug as keycloak-iam-lab's Prometheus (full root-cause
+writeup in that repo's build log §13.6): default `RollingUpdate`
+strategy deadlocks a single-replica Deployment backed by an
+exclusive-lock PVC, since `maxUnavailable` rounds down to 0 at
+`replicas: 1`. Added `strategy: {type: Recreate}` to
+`k8s/prometheus/deployment.yaml` here proactively, before applying the
+Wave 2 config change (not discovered independently here — applied as a
+preventive fix once found on the other side, since this repo's
+Prometheus has the identical Deployment+RWO-PVC shape). Confirmed it
+worked: this repo's Prometheus rolled out cleanly on the first attempt
+with no manual intervention, unlike keycloak-iam-lab's initial hit.
+
+### Live test: this repo's namespace was the actual test target
+
+The real crash-loop test (full timeline in keycloak-iam-lab's build log
+§13.7) used a throwaway pod in **this repo's `grc-p1` namespace**
+specifically — deliberately, to prove the full cross-repo path
+end-to-end (this namespace's Prometheus → the shared Alertmanager in
+keycloak-iam-lab → SNS), not just alerting within a single namespace.
+
+Result: `PodCrashLooping` fired at `19:25:07Z`, routed to Alertmanager,
+published to `wave2-infra-alerts`, delivered — confirmed independently
+via AWS CloudWatch SNS metrics (`NumberOfMessagesPublished: 1`,
+`NumberOfNotificationsDelivered: 1`, `NumberOfNotificationsFailed: 0`
+in the matching one-minute window), not just inferred from "no errors
+logged." `JobFailed` and `BedrockErrorSpike` were defined with real
+thresholds but not live-fired this session — the task's own suggested
+test vehicle was the crash-loop scenario, and forcing a real Bedrock
+failure or Job failure would be more invasive (real AWS API failures,
+or corrupting a real campaign run) for a first pass. Flagging as
+untested-live rather than silently assuming they'd work the same way.
+
 ## Open items
 
+- **`JobFailed` and `BedrockErrorSpike` alert rules defined but not
+  live-fired.** Both loaded successfully and show `state: ok` in
+  Prometheus's `/api/v1/rules` (syntactically and semantically valid,
+  same rule-group mechanics as `PodCrashLooping` which *was* live
+  ​-tested), but forcing a real Job failure or a real Bedrock error
+  spike wasn't attempted this session — more invasive than the
+  crash-loop test the task itself suggested as the demo vehicle. Worth
+  a deliberate live test before relying on either for a recording.
 - **Namespace-wide default-deny for `grc-p1`** — explicitly deferred
   this session, not an oversight (see scope decision above). Needs: DNS
   egress, the external Keycloak host, AWS Bedrock/SNS egress, and

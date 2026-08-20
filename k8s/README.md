@@ -63,7 +63,14 @@ docker save grc-access-ai:latest | sudo k3s ctr images import -
 # 3. SQLite PVC-holder, dashboard, Prometheus, Pushgateway, Grafana
 kubectl apply -f k8s/db/statefulset.yaml
 kubectl apply -f k8s/dashboard/deployment.yaml
-kubectl apply -f k8s/prometheus/configmap.yaml -f k8s/prometheus/deployment.yaml
+# Wave 2: prometheus/configmap.yaml's alerting/rule_files config points
+# at keycloak-iam-lab's shared Alertmanager + kube-state-metrics
+# (both in that repo's `keycloak` namespace) — deploy those there first,
+# or this Prometheus comes up fine but alerts have nowhere to route and
+# the PodCrashLooping/JobFailed rules have no data to evaluate against.
+# See that repo's k8s/alertmanager/, k8s/kube-state-metrics/, and Wave 2
+# build log for why this is cross-repo shared infra, not duplicated here.
+kubectl apply -f k8s/prometheus/configmap.yaml -f k8s/prometheus/rules-configmap.yaml -f k8s/prometheus/deployment.yaml
 kubectl apply -f k8s/prometheus/pushgateway.yaml
 envsubst < k8s/grafana/datasources.yaml.example > /tmp/grafana-datasources.yaml
 kubectl apply -f /tmp/grafana-datasources.yaml   # as Secret grafana-datasources, see below

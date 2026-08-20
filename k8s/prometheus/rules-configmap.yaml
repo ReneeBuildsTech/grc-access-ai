@@ -1,0 +1,47 @@
+# Wave 2: infra-level alert rules, plain Prometheus rule-file format —
+# same reasoning as keycloak-iam-lab's rules-configmap.yaml (no
+# Prometheus Operator in this cluster, confirmed before building
+# anything; see that repo's Wave 2 build log for the full investigation
+# and the memory-constraint context behind not installing one).
+#
+# PodCrashLooping and JobFailed both rely on kube-state-metrics
+# (k8s/kube-state-metrics/deployment.yaml in keycloak-iam-lab, a shared
+# instance this namespace's Prometheus scrapes cross-namespace — see
+# configmap.yaml's new kube-state-metrics scrape job). BedrockErrorSpike
+# uses this repo's own metric, already instrumented pre-Wave-2
+# (grc_bedrock_call_errors_total, certifier/cert_engine.py).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-rules
+  namespace: grc-p1
+data:
+  infra-alerts.yml: |
+    groups:
+      - name: infra-alerts
+        rules:
+          - alert: PodCrashLooping
+            expr: kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff", namespace="grc-p1"} == 1
+            for: 2m
+            labels:
+              severity: critical
+            annotations:
+              summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} is crash-looping"
+              description: "Container {{ $labels.container }} in {{ $labels.namespace }}/{{ $labels.pod }} has been in CrashLoopBackOff for more than 2 minutes."
+
+          - alert: JobFailed
+            expr: kube_job_status_failed{namespace="grc-p1"} > 0
+            for: 1m
+            labels:
+              severity: critical
+            annotations:
+              summary: "Job {{ $labels.namespace }}/{{ $labels.job_name }} failed"
+              description: "Kubernetes Job {{ $labels.job_name }} in namespace {{ $labels.namespace }} has a failed status."
+
+          - alert: BedrockErrorSpike
+            expr: increase(grc_bedrock_call_errors_total[15m]) >= 3
+            labels:
+              severity: warning
+            annotations:
+              summary: "Bedrock call error spike in grc-dashboard"
+              description: "{{ $value }} Bedrock invoke_model() errors in the last 15 minutes (threshold: 3)."

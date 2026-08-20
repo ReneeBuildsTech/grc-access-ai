@@ -17,6 +17,15 @@ metadata:
   namespace: grc-p1
 spec:
   replicas: 1
+  # Wave 2 finding (see keycloak-iam-lab's identical fix + its Wave 2
+  # build log for the full story): default RollingUpdate deadlocks a
+  # single-replica Deployment backed by an exclusive-lock PVC — the old
+  # pod never terminates until the new one is Ready, but the new pod
+  # can't become Ready because Prometheus's TSDB lockfile is still held
+  # by the old, still-running pod. Applied here too since this repo's
+  # Prometheus has the exact same Deployment+RWO-PVC shape.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: prometheus
@@ -37,6 +46,8 @@ spec:
           volumeMounts:
             - name: config
               mountPath: /etc/prometheus
+            - name: rules
+              mountPath: /etc/prometheus/rules
             - name: data
               mountPath: /prometheus
           resources:
@@ -55,6 +66,9 @@ spec:
         - name: config
           configMap:
             name: prometheus-config
+        - name: rules
+          configMap:
+            name: prometheus-rules
         - name: data
           persistentVolumeClaim:
             claimName: prometheus-data
