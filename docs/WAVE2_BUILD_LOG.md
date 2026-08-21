@@ -244,6 +244,40 @@ failure or Job failure would be more invasive (real AWS API failures,
 or corrupting a real campaign run) for a first pass. Flagging as
 untested-live rather than silently assuming they'd work the same way.
 
+## Jenkins cluster access scoped, containerd.sock resolved (2026-08-21)
+
+Full investigation, design rationale, and all test results live in
+keycloak-iam-lab's `docs/WAVE2_BUILD_LOG.md` §14–15 — this repo's half
+is just the `Jenkinsfile` and the new RBAC manifest.
+
+**The real finding**: the kubeconfig previously mounted into the
+`jenkins` container was byte-identical to `/etc/rancher/k3s/k3s.yaml`
+— full cluster-admin, not a scoped credential as assumed. That, not
+the `containerd.sock` permission, was the actual security boundary.
+Fixed with `k8s/rbac/jenkins-deployer.yaml` — a `ServiceAccount` +
+namespaced `Role`/`RoleBinding` scoped to exactly what this repo's
+`Jenkinsfile` `Deploy` stage does (7 resource kinds in `grc-p1`, no
+delete), plus one required cluster-scoped exception for `Namespace`
+(`resourceNames`-pinned). Verified with both positive (Deploy stage's
+real commands succeed under the scoped identity) and negative
+(secrets, `kube-system`, other namespaces, `ClusterRoleBinding`
+creation, delete — all genuinely `Forbidden`) tests.
+
+**Separately**, the pre-existing `containerd.sock` root-dependency
+(Build stage's `ctr images import`, failing under the non-root Jenkins
+container since Wave 2's earlier buildx work) is now resolved too — a
+scoped-sudo attempt was tried first and found structurally impossible
+under rootless Podman (container root never maps to real host root),
+so the fix is a host-level `containerd` group + `--group-add
+keep-groups`, entirely on keycloak-iam-lab's side. `Jenkinsfile` here
+needed no change for this part — the `ctr` invocation was always
+direct, no `sudo`.
+
+**Result**: build #16 completed `Lint → Test → Build → Deploy` with
+`SUCCESS` — the first full green run of this pipeline since Wave 1.
+`grc-dashboard` is running `localhost/grc-access-ai:16`, confirmed live
+against the cluster, not just from the Jenkins console output.
+
 ## Open items
 
 - **`JobFailed` and `BedrockErrorSpike` alert rules defined but not
