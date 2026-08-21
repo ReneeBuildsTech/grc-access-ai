@@ -1,0 +1,78 @@
+# Scoped identity for the Jenkins pipeline (Jenkinsfile Deploy stage).
+# Replaces the cluster-admin k3s.yaml previously mounted into the jenkins
+# container. Scope is derived directly from what the Jenkinsfile actually
+# runs — see keycloak-iam-lab/docs/WAVE2_BUILD_LOG.md for the kubectl-call
+# audit this was built from. No delete verb anywhere: the pipeline never
+# deletes anything. No Secrets, no other namespaces, no RBAC objects: the
+# pipeline never touches any of those either.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: jenkins-deployer
+  namespace: grc-p1
+---
+# Everything the Deploy stage applies/patches, all namespaced to grc-p1:
+# Service, StatefulSet, Deployment, ConfigMap, PersistentVolumeClaim
+# (k8s/db, k8s/dashboard, k8s/prometheus, k8s/grafana), plus the Traefik
+# CRDs applied by k8s/ingress/traefik-route.yaml.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: jenkins-deployer
+  namespace: grc-p1
+rules:
+  - apiGroups: [""]
+    resources: ["services", "configmaps", "persistentvolumeclaims"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  - apiGroups: ["traefik.io"]
+    resources: ["middlewares", "ingressroutes"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: jenkins-deployer
+  namespace: grc-p1
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: jenkins-deployer
+subjects:
+  - kind: ServiceAccount
+    name: jenkins-deployer
+    namespace: grc-p1
+---
+# Namespace is the one cluster-scoped kind k8s/00-namespace.yaml applies —
+# Role/RoleBinding cannot grant access to cluster-scoped resources at all,
+# so this is a genuine (not assumed) exception, kept as narrow as the verb
+# semantics allow: `create` can't be resourceName-restricted (the object
+# doesn't exist yet at authorization time), so it's split from `get`/`patch`,
+# which *are* pinned to resourceNames: ["grc-p1"] and nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: grc-p1-jenkins-ns-bootstrap
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "patch"]
+    resourceNames: ["grc-p1"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: grc-p1-jenkins-ns-bootstrap
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: grc-p1-jenkins-ns-bootstrap
+subjects:
+  - kind: ServiceAccount
+    name: jenkins-deployer
+    namespace: grc-p1
