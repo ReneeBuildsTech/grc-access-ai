@@ -39,6 +39,31 @@
 # scoped to port 443 only, and explicitly excludes this cluster's own
 # pod/service CIDRs so it can't double as an accidental in-cluster
 # ingress-namespace bypass.
+#
+# Wave 2 addendum (2026-08-21): that exclusion is exactly why /api/launch's
+# new K8s Job dispatch broke on first live test here — MaxRetryError /
+# Connection refused dialing 10.43.0.1:443, the kubernetes.default.svc
+# ClusterIP. A genuinely new, legitimate egress need this pod didn't have
+# when this policy was written.
+#
+# First fix attempt — an ipBlock rule for 10.43.0.1/32:443 — did NOT work,
+# and it's worth recording why rather than leaving a dead rule in place:
+# this cluster's NetworkPolicy enforcement (k3s's bundled kube-router-based
+# controller) evaluates egress traffic to a Service ClusterIP *after*
+# kube-proxy's DNAT has already rewritten the destination — confirmed by
+# inspecting the live iptables/ipset state directly (the ipset for the
+# 10.43.0.1 rule was correctly populated and matched first in rule order,
+# yet the connection was still refused). By the time the policy chain
+# sees the packet, the destination is already the Service's real backend
+# — confirmed via `kubectl get endpoints kubernetes -n default`:
+# DENYLIST_ENTRY_24:6443, this VM's own LAN IP and the k3s apiserver's actual
+# advertised port, not the ClusterIP or the apiserver's internal
+# 127.0.0.1:6444 bind address. The rule below allows that real backend
+# instead, and was confirmed working live. Documented at this length
+# because it's a genuine, non-obvious implementation detail of this
+# specific NetworkPolicy controller, not something obvious from the K8s
+# API docs — the next person adding an in-cluster-API-server egress rule
+# here on a ClusterIP alone will hit the exact same dead end.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -72,6 +97,12 @@ spec:
             cidr: DENYLIST_ENTRY_24/32
       ports:
         - port: 8443
+          protocol: TCP
+    - to:
+        - ipBlock:
+            cidr: DENYLIST_ENTRY_24/32
+      ports:
+        - port: 6443
           protocol: TCP
     - to:
         - ipBlock:

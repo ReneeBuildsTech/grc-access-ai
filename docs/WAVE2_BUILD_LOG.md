@@ -278,6 +278,189 @@ direct, no `sudo`.
 `grc-dashboard` is running `localhost/grc-access-ai:16`, confirmed live
 against the cluster, not just from the Jenkins console output.
 
+## /api/launch dispatches a K8s Job, duplicate-campaign bug fixed (2026-08-21)
+
+Refactor of the "Launch New Campaign" button's backend, paired with a
+frontend debounce — the actual UX gap this closes was already visible
+in the platform's own history before any test was run today, not just
+theorized.
+
+### Step 1 — the bug was already sitting in the data
+
+Before writing anything, queried `cert_evidence.db` for the real
+campaign history: 13 campaigns, 3 decisions each. Two of them —
+`Campaign-20260813-154019` (ids 4 and 5) — have the **identical name**,
+launched 271ms apart, each with its own independent set of 3 Bedrock
+calls. `campaigns.name` has no unique constraint
+(`db/init_db.py`) and the old `/api/launch` derived it from
+`datetime.utcnow().strftime('%Y%m%d-%H%M%S')` — one-second resolution.
+Confirmed live, not just from history: firing two near-simultaneous
+`POST /api/launch` requests against the pre-refactor code reproduced it
+immediately (campaign ids 14 and 15, same name, 271ms apart in the new
+attempt too, 3 decisions each — 6 real Bedrock calls spent on the
+repro, matching this environment's own "seeded mock identities...
+continuously launchable" cost posture per the README). The old Flask
+serving (`app.run()`, no `threaded=True`, no gunicorn) is
+single-threaded — the bug doesn't need real request concurrency, just
+two sequential requests landing inside the same UTC second, which a
+double-click does easily.
+
+### Step 2 — RBAC: the assumption in the task itself didn't hold
+
+Checked `jenkins-deployer` (the ServiceAccount from the kubeconfig-
+scoping work) before assuming it was reusable, as asked. Two real
+findings, not one:
+- Its Role grants nothing on `batch`/`jobs` at all — would have needed
+  extending regardless.
+- More importantly, it's the wrong *identity* architecturally.
+  `jenkins-deployer`'s token is exported via `kubectl create token`
+  into a static kubeconfig mounted into the Jenkins Podman container —
+  a host-level CI identity authenticating from outside the cluster.
+  `grc-dashboard` is a real in-cluster Pod; the idiomatic mechanism is
+  its own ServiceAccount's auto-mounted, cluster-managed token via
+  `load_incluster_config()`, not a second workload reusing a CI tool's
+  long-lived exported credential. `grc-dashboard`'s Deployment also had
+  no `serviceAccountName` at all before this — it ran as the
+  namespace's `default` SA, which has zero RBAC bindings, so this pod
+  had no K8s API access whatsoever until now.
+
+Built a dedicated `grc-dashboard` ServiceAccount + Role + RoleBinding
+(`k8s/rbac/grc-dashboard.yaml`): `create, get, list, watch` on
+`batch`/`jobs` only, nothing else. No `delete` — the Job template's
+`ttlSecondsAfterFinished` handles cleanup so the Role never needs it
+(see below for why that value is 60s, not the more typical 300s). No
+`update`/`patch` — the dashboard never modifies a Job once created.
+
+### Step 3 — dispatch design, reusing the existing Job template
+
+`k8s/certifier/job.yaml` already existed (Wave 1) as a standalone,
+manually-triggered way to run a campaign, and its own header comment
+already flagged this exact refactor as a deferred decision. Rather than
+hand-coding a second pod spec in Python that could drift from it,
+`_build_campaign_job_manifest()` in `dashboard/app.py` loads and
+lightly patches that same file at runtime (label added, campaign name
+passed as `args`) — one source of truth for the Job's image, env,
+volumes, and resources either way.
+
+`requirements.txt` gained `kubernetes==36.0.3` (in-cluster API client)
+and `PyYAML==6.0.3` (parses the template) — both resolved via a real
+isolated-venv install + freeze diff against the existing lock, not
+hand-guessed, so the exact correct transitive dependency set landed
+(`aiohttp`, `oauthlib`, `websocket-client`, etc.).
+
+### Step 4 — two real bugs found running this for real, not assumed working
+
+**NetworkPolicy blocked the K8s API server.** First live test failed:
+`MaxRetryError` / connection refused dialing `10.43.0.1:443`
+(`kubernetes.default.svc`'s ClusterIP). `grc-dashboard-network-policy`
+(Wave 2, NetworkPolicy hardening) explicitly excludes `10.43.0.0/16`
+from its broad AWS egress rule, on purpose, to prevent that rule from
+doubling as an accidental in-cluster bypass — this pod genuinely had no
+path to the K8s API before today, for a reason unrelated to this task.
+Added an ipBlock rule for the literal ClusterIP — still refused. Traced
+it to the actual cause via live iptables/ipset inspection (not
+guessed): this cluster's NetworkPolicy controller (k3s's bundled
+kube-router-based implementation) evaluates egress **after**
+kube-proxy's Service DNAT, so by the time the policy chain sees the
+packet, the destination is no longer the ClusterIP — confirmed via
+`kubectl get endpoints kubernetes -n default`: the real backend is
+`DENYLIST_ENTRY_24:6443`, this VM's own LAN IP. Rule changed to allow that
+instead; confirmed working via a direct socket test before retrying
+the actual endpoint. Documented at length in
+`k8s/ingress/network-policy.yaml` itself — a real, non-obvious
+implementation detail of this specific controller that isn't apparent
+from the K8s NetworkPolicy API docs.
+
+**The RBAC scope was one grant too narrow, in a subtle way.** The
+`/api/campaign-status/<job_name>` endpoint used
+`read_namespaced_job_status`, which hits the `jobs/status`
+*subresource* — RBAC treats that as a distinct resource from `jobs`,
+so it got a real `Forbidden`, not a guess. Fixed by switching to plain
+`read_namespaced_job` (same response body, status included, already
+covered by the existing `get` grant) rather than widening the Role —
+kept the grant at exactly what step 2 designed, not what the first
+implementation attempt happened to call.
+
+With both fixed, a real launch went Lint-equivalent (dispatch) through
+to a completed campaign: `grc-campaign-run` Job, 14–16s runtime, 3 real
+Bedrock-generated CERTIFY/REVOKE decisions with genuine rationale text
+written to `cert_evidence.db`, `/api/campaign-status` correctly
+reporting `active` while running and `succeeded` on completion.
+
+### Step 5 — the double-click test caught a second real bug: the first fix was itself racy
+
+Re-ran the exact same tight-timing repro from Step 1 against the *new*
+Job-dispatch code, expecting it to be fixed. It wasn't: two Jobs
+(`grc-campaign-run-v6p9x`, `grc-campaign-run-czcsn`) both got created 4ms
+apart, both ran to completion — the original bug, faithfully
+reproduced one layer up. Root cause: the server-side guard was
+`list_namespaced_job` (any Job with the shared label, `status.active >
+0`?) followed by `create_namespaced_job` — a classic TOCTOU race. A
+freshly created Job's `status.active` isn't populated synchronously by
+the Job controller, so two requests close enough together both pass
+the "is one already running?" check before either Job's status catches
+up. Proving this live (not just reasoning about it) is what caught it
+— the first design looked correct on paper and passed a
+comfortably-spaced test.
+
+**Real fix**: switched the dispatched Job from `generateName` back to
+the template's original fixed name (`grc-campaign-run`). Kubernetes
+enforces object-name uniqueness atomically at the API server (backed
+by etcd), so of two concurrent `create` calls for the same name exactly
+one can ever succeed — no window, no separate lock object, no extra
+RBAC grant. `/api/launch` keeps the list-based pre-check purely for a
+fast, friendly error message in the common case, but the actual
+guarantee is `create_namespaced_job`'s own `409 AlreadyExists`,
+explicitly caught and turned into the same clean error response. This
+also means a CLI/Jenkins-triggered run (`kubectl create -f
+k8s/certifier/job.yaml`, same fixed name) now atomically blocks a
+concurrent dashboard launch too, not just dashboard-vs-dashboard —
+broader than what was asked, essentially free from the same mechanism.
+
+Tradeoff, documented rather than silently accepted: a fixed name means
+the "slot" stays taken for as long as the *finished* Job lingers before
+`ttlSecondsAfterFinished` garbage-collects it — a launch attempt in
+that window gets a false 409 even though nothing is running.
+`ttlSecondsAfterFinished` set to 60s (not the more typical 300s)
+specifically to bound this, rather than granting `grc-dashboard` a
+`delete` verb to close the window entirely — not worth the extra grant
+for a single-operator tool where back-to-back launches within a minute
+aren't a real workflow.
+
+**Re-tested after the fix, same exact tight-timing method**: one
+request got `202` (`job=grc-campaign-run`), the other got `409` with
+"lost the race with another launch" — the actual backstop path firing,
+confirmed via the response body, not inferred. Only one Job object
+existed afterward, ran to completion, and exactly one campaign row
+landed in the database under that dispatch's name. Real fix, verified
+with the same rigor that caught the first attempt's race.
+
+### Frontend debounce
+
+Client-side: the button disables itself synchronously on click (before
+the network round-trip), re-labels through `Dispatching...` →
+`Running...`, and polls `/api/campaign-status/<job_name>` every 2s
+until `succeeded`/`failed`, then reloads. This alone doesn't stop a
+second real request from a different tab or client — that's what
+Step 5's server-side fix is for; the two are deliberately layered, not
+either/or.
+
+### Summary of what changed
+
+- `dashboard/app.py` — `/api/launch` dispatches a Job instead of
+  calling `launch_campaign()` in-process; new
+  `/api/campaign-status/<job_name>`; debounced button + polling JS.
+- `k8s/certifier/job.yaml` — shared `app=grc-campaign-run` label,
+  `ttlSecondsAfterFinished: 60`, header comment updated with the
+  fixed-name-as-lock rationale.
+- `k8s/rbac/grc-dashboard.yaml` (new) — ServiceAccount + Role
+  (`batch`/`jobs`: create/get/list/watch only) + RoleBinding.
+- `k8s/dashboard/deployment.yaml` — `serviceAccountName: grc-dashboard`.
+- `k8s/ingress/network-policy.yaml` — egress rule for the K8s API
+  server's real (post-DNAT) backend, `DENYLIST_ENTRY_24:6443`.
+- `requirements.txt` — `kubernetes==36.0.3`, `PyYAML==6.0.3`, and their
+  real transitive dependencies.
+
 ## Open items
 
 - **`JobFailed` and `BedrockErrorSpike` alert rules defined but not

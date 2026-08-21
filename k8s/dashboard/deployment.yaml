@@ -19,6 +19,11 @@ spec:
       labels:
         app: grc-dashboard
     spec:
+      # Wave 2: /api/launch now dispatches a K8s Job (k8s/rbac/grc-dashboard.yaml)
+      # instead of running launch_campaign() in-process. Own ServiceAccount,
+      # not the default one for this namespace (which has no RBAC bindings
+      # at all - this pod had zero K8s API access before this).
+      serviceAccountName: grc-dashboard
       containers:
         - name: dashboard
           image: localhost/grc-access-ai:latest

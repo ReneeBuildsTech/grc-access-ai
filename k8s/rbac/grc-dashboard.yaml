@@ -1,0 +1,51 @@
+# Scoped in-cluster identity for the grc-dashboard pod itself (Wave 2:
+# /api/launch dispatches a K8s Job instead of running launch_campaign()
+# in-process). Deliberately NOT jenkins-deployer (k8s/rbac/jenkins-deployer.yaml)
+# — that ServiceAccount's token is exported into a static kubeconfig
+# mounted into the Jenkins Podman container, a host-level CI identity
+# authenticating from outside the cluster. grc-dashboard is a real
+# in-cluster Pod; the idiomatic and correct way for it to call the K8s
+# API is its own ServiceAccount's auto-mounted, cluster-managed token via
+# load_incluster_config() — not a second workload reusing a CI tool's
+# long-lived exported credential. Two different trust boundaries, two
+# identities, same least-privilege discipline as the Jenkins work.
+#
+# Confirmed jenkins-deployer's Role grants nothing on batch/jobs anyway
+# (services, configmaps, PVCs, deployments, statefulsets, and Traefik
+# CRDs only) — even reusing it would have needed the same grant added.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: grc-dashboard
+  namespace: grc-p1
+---
+# Exactly what /api/launch needs: create a new campaign Job, and
+# get/list/watch to check for an already-active one (server-side
+# duplicate-launch defense, see dashboard/app.py) and to report status
+# back to the frontend for polling. No update/patch: the dashboard never
+# modifies a Job once created. No delete: the Job template sets
+# ttlSecondsAfterFinished so finished Jobs and their Pods are garbage-
+# collected by the cluster itself, not by this Role.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: grc-dashboard
+  namespace: grc-p1
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: grc-dashboard
+  namespace: grc-p1
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: grc-dashboard
+subjects:
+  - kind: ServiceAccount
+    name: grc-dashboard
+    namespace: grc-p1

@@ -1,22 +1,48 @@
-# Job, not CronJob or a long-running pod. launch_campaign() is triggered
-# on-demand today — the dashboard's "Launch New Campaign" button hits
-# POST /api/launch, which calls launch_campaign() in-process inside the
-# Flask pod (dashboard/deployment.yaml), not this Job. That in-process
-# behavior is UNCHANGED in this build pass.
-#
-# This Job is a second, independent way to run a campaign: from the CLI
-# or from Jenkins (`kubectl create -f k8s/certifier/job.yaml` or
-# `kubectl create job --from=job/grc-campaign-run <name> -n grc-p1`),
-# without going through the HTTP API. A CronJob would fit a periodic
+# Job, not CronJob or a long-running pod. A CronJob would fit a periodic
 # certification cadence (e.g. quarterly) — deliberately not the model
 # here; the repo's own README frames this as "continuously launchable...
 # not quarterly."
 #
-# Flagged for a decision: refactoring /api/launch to dispatch a Job via
-# the Kubernetes API (instead of calling launch_campaign() in-process)
-# would properly decouple campaign runtime from the web server's request
-# thread, but needs a ServiceAccount + RBAC (create Jobs in this
-# namespace) and the `kubernetes` Python client — not done this pass.
+# Wave 2: /api/launch now dispatches a Job from this exact template
+# (loaded and lightly patched at runtime — the app=grc-campaign-run label
+# added below, campaign name passed as `args` — see dashboard/app.py's
+# _build_campaign_job_manifest()) instead of calling launch_campaign()
+# in-process, resolving the decision this comment used to flag. This
+# file stays the single source of truth for the Job's pod spec either
+# way — the dashboard doesn't hand-maintain a second copy that could
+# drift from this one.
+#
+# metadata.name is deliberately still the one fixed name below, not
+# generateName — that was tried first and reverted. A fixed name is what
+# makes Kubernetes' own atomic object-creation uniqueness the actual
+# duplicate-launch guard: two near-simultaneous `create`s for the same
+# name can only ever have one winner, enforced by the API server, no
+# race window. generateName plus a separate "list Jobs, check if one's
+# active" pre-check was tried first and proven racy live — two
+# near-simultaneous dispatches both passed the check and produced two
+# real, independently-completed campaigns. See docs/WAVE2_BUILD_LOG.md.
+#
+# This also means a CLI/Jenkins-triggered run (`kubectl create -f
+# k8s/certifier/job.yaml` or `kubectl create job --from=job/grc-campaign-run
+# <name> -n grc-p1`, same fixed name) and a dashboard-dispatched run share
+# one exclusion, not two independent ones — whichever create() call
+# reaches the API server first wins, regardless of which path it came
+# from.
+#
+# ttlSecondsAfterFinished: lets the cluster garbage-collect finished Jobs
+# and their Pods automatically, so grc-dashboard's Role
+# (k8s/rbac/grc-dashboard.yaml) never needs a `delete` grant just to keep
+# this namespace tidy. Kept short (60s, not the more typical 300s) on
+# purpose: because the name is fixed, the slot stays "taken" — and a
+# fresh launch attempt gets a 409 — for as long as the finished Job
+# lingers, even though nothing is actually running anymore. 60s bounds
+# that false-rejection window without needing a `delete` grant to close
+# it outright; the real fix for eliminating the window entirely would be
+# grc-dashboard deleting its own finished Job before retrying, which
+# would cost that extra RBAC verb — not worth it for a same-namespace,
+# single-operator campaign tool where back-to-back launches within a
+# minute of each other aren't a real workflow.
+#
 # Metrics: pushes to k8s/prometheus/pushgateway.yaml on completion
 # (PUSHGATEWAY_URL below) since this Job's pod is gone before Prometheus's
 # next scrape. push_metrics() runs AFTER launch_campaign() returns, not
@@ -32,9 +58,15 @@ kind: Job
 metadata:
   name: grc-campaign-run
   namespace: grc-p1
+  labels:
+    app: grc-campaign-run
 spec:
   backoffLimit: 1
+  ttlSecondsAfterFinished: 60
   template:
+    metadata:
+      labels:
+        app: grc-campaign-run
     spec:
       restartPolicy: Never
       containers:
