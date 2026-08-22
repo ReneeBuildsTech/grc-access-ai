@@ -34,6 +34,11 @@ spec:
       labels:
         app: prometheus
     spec:
+      # Wave 2 per-workload ServiceAccount audit: confirmed no
+      # kubernetes_sd_configs anywhere in prometheus/configmap.yaml
+      # (static scrape targets only), so this pod never calls the K8s
+      # API.
+      automountServiceAccountToken: false
       containers:
         - name: prometheus
           image: docker.io/prom/prometheus:v2.55.1

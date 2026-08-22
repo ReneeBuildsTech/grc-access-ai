@@ -64,6 +64,11 @@ spec:
       labels:
         app: cert-db
     spec:
+      # Wave 2 per-workload ServiceAccount audit: no SQLite server
+      # process, no K8s client anywhere in this Job/pod's own code
+      # (db/init_db.py is a local sqlite3 script) — never calls the K8s
+      # API.
+      automountServiceAccountToken: false
       initContainers:
         # db/init_db.py is idempotent (CREATE TABLE IF NOT EXISTS) —
         # matches the repo's own "safe to re-run" documentation.

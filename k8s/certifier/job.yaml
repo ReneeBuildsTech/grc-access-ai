@@ -69,6 +69,15 @@ spec:
         app: grc-campaign-run
     spec:
       restartPolicy: Never
+      # Wave 2 per-workload ServiceAccount audit: confirmed against
+      # cert_engine.py's launch_campaign()/push_metrics() — Keycloak Admin
+      # API, Bedrock, SNS, and local SQLite only, zero K8s API calls. This
+      # applies to both trigger paths (CLI/Jenkins and the dashboard's
+      # Job dispatch) since dashboard/app.py's
+      # _build_campaign_job_manifest() loads this file as-is and only
+      # patches the label and args — automountServiceAccountToken flows
+      # through unchanged either way.
+      automountServiceAccountToken: false
       containers:
         - name: cert-engine
           image: localhost/grc-access-ai:latest

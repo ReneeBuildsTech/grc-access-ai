@@ -22,6 +22,9 @@ spec:
       labels:
         app: pushgateway
     spec:
+      # Wave 2 per-workload ServiceAccount audit: a passive HTTP metrics
+      # receiver, never calls the K8s API.
+      automountServiceAccountToken: false
       containers:
         - name: pushgateway
           image: docker.io/prom/pushgateway:v1.11.0

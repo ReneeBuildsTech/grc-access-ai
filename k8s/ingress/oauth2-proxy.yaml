@@ -31,6 +31,11 @@ spec:
       labels:
         app: oauth2-proxy
     spec:
+      # Wave 2 per-workload ServiceAccount audit: pure OIDC provider
+      # config, cookie-based sessions (confirmed against this file's own
+      # args — no Kubernetes-backed session store, no SAR-based auth) —
+      # never calls the K8s API.
+      automountServiceAccountToken: false
       containers:
         - name: oauth2-proxy
           image: quay.io/oauth2-proxy/oauth2-proxy:v7.7.1

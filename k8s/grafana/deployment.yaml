@@ -30,6 +30,10 @@ spec:
       labels:
         app: grafana
     spec:
+      # Wave 2 per-workload ServiceAccount audit: Grafana never calls the
+      # K8s API here (Prometheus + sqlite datasources only, no Kubernetes
+      # datasource type).
+      automountServiceAccountToken: false
       securityContext:
         fsGroup: 472
       containers:

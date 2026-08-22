@@ -461,6 +461,42 @@ either/or.
 - `requirements.txt` — `kubernetes==36.0.3`, `PyYAML==6.0.3`, and their
   real transitive dependencies.
 
+## Per-workload ServiceAccount audit — last remaining Wave 2 item (2026-08-21)
+
+Companion audit to keycloak-iam-lab's own (full detail and the one real
+RBAC finding — Keycloak's own StatefulSet — live in that repo's
+`docs/WAVE2_BUILD_LOG.md` §17). This namespace's result was simpler:
+every `default`-running workload here genuinely doesn't call the K8s
+API, confirmed against each one's actual config/code rather than
+assumed.
+
+### Audit table
+
+| Workload | Kind | Before | Calls K8s API? | After |
+|---|---|---|---|---|
+| `grc-dashboard` | Deploy | `grc-dashboard` | Yes — Job dispatch | Unchanged, already correct (this Wave, earlier) |
+| `grafana` | Deploy | `default` | No (Prometheus + sqlite datasources only) | `automountServiceAccountToken: false` |
+| `oauth2-proxy` | Deploy | `default` | No (pure OIDC, cookie sessions — checked its actual args, no Kubernetes-backed session store) | `automountServiceAccountToken: false` |
+| `prometheus` | Deploy | `default` | No (`static_configs` only) | `automountServiceAccountToken: false` |
+| `pushgateway` | Deploy | `default` | No (passive HTTP receiver) | `automountServiceAccountToken: false` |
+| `cert-db` | StatefulSet | `default` | No (busybox mount holder) | `automountServiceAccountToken: false` |
+| `grc-campaign-run` | Job template | `default` (unset) | No — confirmed against `cert_engine.py`: Keycloak Admin API + Bedrock + SNS + SQLite only, zero K8s calls | `automountServiceAccountToken: false`, applies to both trigger paths since `dashboard/app.py`'s `_build_campaign_job_manifest()` loads this file as-is |
+
+### Applied and verified
+
+All five Deployments + the StatefulSet rolled out cleanly
+(`kubectl rollout status`, all succeeded). Full functional pass after:
+
+- Grafana: `/api/health` OK, dashboard listing OK.
+- Prometheus: all 3 scrape targets (`grc-dashboard`,
+  `kube-state-metrics`, `pushgateway`) reporting `up`.
+- A real end-to-end campaign launch through the dashboard's `/api/launch`
+  (the same Job-dispatch path from the earlier refactor this Wave):
+  `202` → `active` → `succeeded`, campaign id 22 written to
+  `cert_evidence.db` — confirms the certifier Job's own
+  `automountServiceAccountToken: false` didn't break anything, since it
+  never needed K8s API access in the first place.
+
 ## Open items
 
 - **`JobFailed` and `BedrockErrorSpike` alert rules defined but not
