@@ -244,6 +244,174 @@ failure or Job failure would be more invasive (real AWS API failures,
 or corrupting a real campaign run) for a first pass. Flagging as
 untested-live rather than silently assuming they'd work the same way.
 
+## JobFailed and BedrockErrorSpike — the two remaining untested alert rules (2026-08-22)
+
+### PromQL confirmed from the actual rule file, not assumed from the names
+
+`k8s/prometheus/rules-configmap.yaml`:
+
+```yaml
+- alert: JobFailed
+  expr: kube_job_status_failed{namespace="grc-p1"} > 0
+  for: 1m
+  labels: {severity: critical}
+
+- alert: BedrockErrorSpike
+  expr: increase(grc_bedrock_call_errors_total[15m]) >= 3
+  labels: {severity: warning}
+```
+
+### JobFailed — live-fired, full path confirmed
+
+Created a real, deliberately-failing Job in `grc-p1`
+(`backoffLimit: 0`, `busybox:1.36`, `sh -c "exit 1"`):
+
+```
+2026-08-22T12:26:07Z  kubectl apply -f jobfailed-livefire-test.yaml
+2026-08-22T12:26:12Z  Job status.failed=1, condition Failed/BackoffLimitExceeded
+```
+
+`kube_job_status_failed{namespace="grc-p1", job_name="jobfailed-livefire-test", reason="BackoffLimitExceeded"}`
+confirmed `= 1` via Prometheus's own `/api/v1/query`. Rule transitioned
+`inactive` → `pending` at `activeAt: 12:26:59.230Z`, → `firing` at
+`12:27:59.230Z` (exactly the `for: 1m` window). Alertmanager's
+`/api/v2/alerts` confirmed the alert arrived with `startsAt:
+2026-08-22T12:27:59.230Z`, routed to receiver `sns-infra-alerts` — same
+receiver the crash-loop test used. Independently confirmed via AWS
+CloudWatch, same method as the crash-loop test:
+
+```
+NumberOfMessagesPublished:      Sum 1.0 @ 2026-08-22T12:28:00Z
+NumberOfNotificationsDelivered: Sum 1.0 @ 2026-08-22T12:28:00Z
+NumberOfNotificationsFailed:    Sum 0.0 @ 2026-08-22T12:28:00Z
+```
+
+Matches the firing window exactly. Test Job deleted afterward; rule
+confirmed back to `inactive` (took ~90s for kube-state-metrics to stop
+reporting the deleted Job and the series to disappear from Prometheus —
+not instant, but clean). `JobFailed` is now genuinely live-fire verified,
+not just defined-and-assumed.
+
+### BedrockErrorSpike — investigation before triggering anything
+
+Per explicit instruction to investigate the safe trigger method and
+report back before running it. Findings:
+
+- `_call_bedrock()` (`certifier/cert_engine.py`) wraps the entire
+  `invoke_model()` call + response parsing in one `try/except Exception`;
+  `BEDROCK_CALL_ERRORS.inc()` fires on **any** exception in that block —
+  including a real `ClientError` from Bedrock's own request-validation
+  layer, not just a successful-call-then-bad-response case.
+- An invalid `modelId` (e.g., a string that matches no real Bedrock
+  model) is rejected by Bedrock's API with a synchronous
+  `ValidationException` before the model is ever invoked — this is
+  standard AWS Bedrock behavior: model ID validation happens at the
+  request layer, ahead of dispatch to the underlying model, so it's a
+  real AWS API call with zero inference cost (no tokens billed, nothing
+  actually generated).
+- `BEDROCK_MODEL_ID` is sourced from the `grc-aws-credentials` Secret via
+  `envFrom` in `k8s/certifier/job.yaml`. K8s pod spec semantics: an
+  explicit `env:` entry with the same name overrides an `envFrom:`-
+  sourced one — so a one-off test Job can override just `BEDROCK_MODEL_ID`
+  with an obviously-invalid value, without touching the real Secret the
+  live dashboard and production campaigns use.
+- Live-checked `get_users_with_mfa_status()`'s real output: exactly 3
+  identity records in the `fintech-lab` realm right now
+  (`alice.finance`, `bob.admin`, `carol.audit`). `launch_campaign()`
+  calls `_call_bedrock()` once per record — meaning one real campaign run
+  with a deliberately-invalid model ID would produce exactly 3 genuine
+  Bedrock errors in a single run, meeting the rule's `>= 3` threshold
+  with one test invocation rather than 3 repeated ones.
+
+**Proposed safe trigger**: a one-off Job cloned from
+`k8s/certifier/job.yaml`'s exact pod spec, with `BEDROCK_MODEL_ID`
+overridden to an obviously-invalid value via an explicit `env:` entry,
+running the real `launch_campaign()` + `push_metrics()` path unmodified.
+Real AWS API round-trip, real `ValidationException`, real counter
+increment via the actual production code path — zero inference cost,
+doesn't touch the real Secret or the real `grc-campaign-run` Job's fixed
+name/lock. **Approved and run — results below.**
+
+### BedrockErrorSpike — live-fired, full path confirmed
+
+Applied `bedrock-errorspike-livefire-test` (the proposed clone, `env:
+BEDROCK_MODEL_ID: "not-a-real-bedrock-model-id-livefire-test"`) at
+`2026-08-22T12:36:14Z`. Real result, exactly as predicted — not a
+different/unexpected error type:
+
+```
+2026-08-22 12:36:19 ERROR Bedrock call failed for alice.finance: An error occurred (ValidationException) when calling the InvokeModel operation: The provided model identifier is invalid.
+2026-08-22 12:36:19 ERROR Bedrock call failed for carol.audit: An error occurred (ValidationException) when calling the InvokeModel operation: The provided model identifier is invalid.
+2026-08-22 12:36:19 ERROR Bedrock call failed for bob.admin: An error occurred (ValidationException) when calling the InvokeModel operation: The provided model identifier is invalid.
+```
+
+All 3 identity records hit, all 3 the exact predicted `ValidationException`
+— confirms the trigger exercises the same code path a real Bedrock
+failure would, not a different exception class that would've behaved
+differently in production. Campaign completed successfully overall (each
+`_call_bedrock()` failure is caught internally, not fatal — decisions
+written as `REVOKE` with `'Bedrock inference failed.'`), consistent with
+how the code is designed to degrade.
+
+Noted side effect, not a problem: the campaign's own REVOKE-decision SNS
+notification fired too (`cert_engine.py`'s own `SNS_TOPIC_ARN`, a
+completely separate topic from Alertmanager's `wave2-infra-alerts` —
+expected behavior any time a real campaign produces REVOKE decisions,
+unrelated to the alert pipeline under test).
+
+`grc_bedrock_call_errors_total` confirmed via Prometheus's own query:
+baseline `0` before the run, `3` after — exactly the predicted increment,
+via Pushgateway (`job="grc_certifier_job"`, matching `push_metrics()`'s
+real push target).
+
+Rule went `inactive` → `firing` at `startsAt: 2026-08-22T12:36:59.230Z`
+(no `for:` clause on this rule, so it fires on the first eval cycle that
+sees `increase(...) >= 3`; annotation showed `3.0477...` due to
+`increase()`'s normal extrapolation over the range window, not a real
+fractional count — the underlying event was exactly 3). Alertmanager's
+`/api/v2/alerts` confirmed arrival, routed to `sns-infra-alerts` — same
+receiver as `JobFailed` and the original crash-loop test. CloudWatch
+confirmation (one retry needed — the first check landed inside SNS's
+normal reporting lag and returned empty `Delivered`/`Failed` datapoints;
+a wider window a minute later showed all three populated):
+
+```
+NumberOfMessagesPublished:      Sum 1.0 @ 2026-08-22T12:37:00Z
+NumberOfNotificationsDelivered: Sum 1.0 @ 2026-08-22T12:37:00Z
+NumberOfNotificationsFailed:    Sum 0.0 @ 2026-08-22T12:37:00Z
+```
+
+**Cleanup and a real finding about how this rule resolves.** The test
+Job's own `ttlSecondsAfterFinished: 60` had already garbage-collected it
+before manual cleanup was attempted (`kubectl delete job` returned
+`NotFound` — expected, not an error). The alert, however, stayed
+`firing` for several more minutes after that — confirmed this is
+structurally different from `JobFailed`, not a bug in the test:
+`JobFailed`'s `kube_job_status_failed` is a gauge tied to a live K8s
+object and resolves within ~90s of the object's removal (kube-state-
+metrics catching up). `BedrockErrorSpike`'s `increase(...[15m])` reads
+already-ingested Prometheus TSDB samples over a rolling 15-minute window
+— deleting the source (`DELETE /metrics/job/grc_certifier_job` on
+Pushgateway, done to stop the stale "3" from misleadingly persisting
+until the next real campaign's push) stops new samples but doesn't
+retroactively purge what Prometheus already stored. Confirmed the metric
+disappeared from Prometheus's live query immediately after the
+Pushgateway delete, then polled the rule until it naturally cleared at
+`12:53:04Z` — almost exactly 15 minutes after the first `3`-valued
+sample was ingested, matching `increase()`'s real semantics exactly.
+Deliberately did not force this via Prometheus's admin TSDB-delete API —
+a bigger, more invasive action than this test needed, and arguably not
+even desirable: a real Bedrock error spike stays visibly "firing" for a
+while after the last error under this same mechanism, which is
+reasonable alerting behavior to leave as-is, not a defect to route
+around.
+
+Confirmed no leftover test resources afterward (`kubectl get jobs,pods
+-n grc-p1` clean). **Both `JobFailed` and `BedrockErrorSpike` are now
+genuinely live-fire verified end-to-end — Prometheus rule → Alertmanager
+→ SNS delivery — closing out the last deferred item from the original
+Wave 2 Alertmanager/SNS work.**
+
 ## Jenkins cluster access scoped, containerd.sock resolved (2026-08-21)
 
 Full investigation, design rationale, and all test results live in
