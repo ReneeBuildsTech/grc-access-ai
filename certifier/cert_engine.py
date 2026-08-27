@@ -4,8 +4,14 @@ from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dotenv import load_dotenv
 from keycloak import KeycloakAdmin
+from prometheus_client import Counter, Histogram, REGISTRY, push_to_gateway
 
 load_dotenv(Path(__file__).resolve().parent.parent / '.env')
+
+DECISIONS_TOTAL       = Counter('grc_cert_decisions_total', 'Certification decisions issued', ['decision'])
+BEDROCK_CALL_DURATION = Histogram('grc_bedrock_call_duration_seconds', 'Bedrock invoke_model() latency')
+BEDROCK_CALL_ERRORS   = Counter('grc_bedrock_call_errors_total', 'Bedrock invoke_model() calls that raised')
+CAMPAIGN_DURATION     = Histogram('grc_campaign_duration_seconds', 'launch_campaign() wall-clock duration')
 
 LOG      = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
@@ -19,8 +25,24 @@ KC_CA    = os.getenv('KC_CA_CERT')
 MODEL_ID = os.getenv('BEDROCK_MODEL_ID')
 SNS_ARN  = os.getenv('SNS_TOPIC_ARN')
 
-bedrock  = boto3.client('bedrock-runtime', region_name=os.getenv('AWS_REGION'))
-sns      = boto3.client('sns',             region_name=os.getenv('AWS_REGION'))
+_bedrock = None
+_sns     = None
+
+def _get_bedrock():
+    # Lazy-init: constructed on first campaign run, not at module import.
+    # dashboard/app.py imports this module at Flask startup, so building
+    # these clients here would crash-loop the dashboard pod on a missing/
+    # unresolvable AWS_REGION before it ever serves a page.
+    global _bedrock
+    if _bedrock is None:
+        _bedrock = boto3.client('bedrock-runtime', region_name=os.getenv('AWS_REGION'))
+    return _bedrock
+
+def _get_sns():
+    global _sns
+    if _sns is None:
+        _sns = boto3.client('sns', region_name=os.getenv('AWS_REGION'))
+    return _sns
 
 def get_admin_client(realm_name=None):
     return KeycloakAdmin(
@@ -29,7 +51,16 @@ def get_admin_client(realm_name=None):
     )
 
 def _sanitize_input(text: str) -> str:
-    patterns = [r'ignore previous', r'system:', r'<script', r'\\x[0-9a-fA-F]{2}']
+    # Same 4 categories as before, widened for common rephrasing that the
+    # original literal substrings missed (e.g. "ignore ALL previous
+    # instructions" didn't match "ignore previous"). Deliberately not a
+    # full NLP filter — this is regex-level flexibility, not semantic.
+    patterns = [
+        r'(?:ignore|disregard|forget)\s+(?:all\s+|any\s+)?previous(?:\s+instructions?)?',
+        r'(?:system|assistant)\s*:',
+        r'<\s*script',
+        r'\\[xu][0-9a-fA-F]{2,4}',
+    ]
     for pat in patterns:
         text = re.sub(pat, '', text, flags=re.IGNORECASE)
     return text.strip()
@@ -88,14 +119,15 @@ Decision: [CERTIFY or REVOKE]
 Rationale:"""
 
     try:
-        resp = bedrock.invoke_model(
-            modelId=MODEL_ID, contentType='application/json', accept='application/json',
-            body=json.dumps({
-                'anthropic_version': 'bedrock-2023-05-31',
-                'max_tokens': 1000,
-                'messages': [{'role': 'user', 'content': prompt}]
-            })
-        )
+        with BEDROCK_CALL_DURATION.time():
+            resp = _get_bedrock().invoke_model(
+                modelId=MODEL_ID, contentType='application/json', accept='application/json',
+                body=json.dumps({
+                    'anthropic_version': 'bedrock-2023-05-31',
+                    'max_tokens': 1000,
+                    'messages': [{'role': 'user', 'content': prompt}]
+                })
+            )
         body    = json.loads(resp['body'].read())
         content = body.get('content', [])
         if not isinstance(content, list) or not content:
@@ -105,16 +137,25 @@ Rationale:"""
         rationale, truncated = _truncate_at_sentence(text)
         return {**record, 'ai_recommendation': rationale, 'ai_decision': decision, 'truncated': truncated}
     except Exception as e:
+        BEDROCK_CALL_ERRORS.inc()
         LOG.error(f'Bedrock call failed for {username}: {e}')
         return {**record, 'ai_recommendation': 'Bedrock inference failed.', 'ai_decision': 'REVOKE', 'truncated': False}
 
+@CAMPAIGN_DURATION.time()
 def launch_campaign(campaign_name: str) -> int:
     LOG.info(f'Launching campaign: {campaign_name}')
     records = get_users_with_mfa_status()
     if not records:
         raise RuntimeError('No users returned from Keycloak.')
 
-    conn = sqlite3.connect(DB_PATH)
+    # timeout=5.0 makes explicit what was previously just Python's sqlite3
+    # default. Documented here because it matters concretely for this repo:
+    # this Job path and the dashboard's in-process /api/launch both write
+    # cert_evidence.db (see k8s/README.md known-gaps), so a same-instant
+    # collision gets up to 5s of automatic retry before either side raises
+    # sqlite3.OperationalError. Not a real fix - the dashboard's launch
+    # route and this Job's caller both already handle that error.
+    conn = sqlite3.connect(DB_PATH, timeout=5.0)
     cur  = conn.cursor()
 
     cols     = {row[1] for row in cur.execute('PRAGMA table_info(cert_decisions)')}
@@ -147,13 +188,14 @@ def launch_campaign(campaign_name: str) -> int:
         ''', (campaign_id, res['username'], role_str, res['mfa_status'],
               res['ai_recommendation'], res['ai_decision'],
               datetime.now(timezone.utc).isoformat(), 1 if res['truncated'] else 0))
+        DECISIONS_TOTAL.labels(decision=res['ai_decision']).inc()
         if res['ai_decision'] == 'REVOKE':
             revoke_users.append(res['username'])
     conn.commit()
     conn.close()
 
     if revoke_users:
-        sns.publish(
+        _get_sns().publish(
             TopicArn=SNS_ARN,
             Subject='[GRC P1] Access Certification REVOKE Alert',
             Message=f'Campaign: {campaign_name}\nREVOKE decisions: {revoke_users}'
@@ -162,3 +204,22 @@ def launch_campaign(campaign_name: str) -> int:
 
     LOG.info(f'Campaign {campaign_id} complete. {len(results)} decisions written.')
     return campaign_id
+
+def push_metrics(job_name: str = 'grc_certifier_job') -> None:
+    # Only meaningful for the standalone Job (k8s/certifier/job.yaml),
+    # which sets PUSHGATEWAY_URL. Call this AFTER launch_campaign()
+    # returns, not from inside it — the @CAMPAIGN_DURATION.time() decorator
+    # only records this run's duration observation once launch_campaign()
+    # has actually returned, so pushing any earlier would miss it.
+    # The dashboard's in-process /api/launch path never sets
+    # PUSHGATEWAY_URL and relies on its own long-running /metrics endpoint
+    # being scraped normally instead - pushing from both places would be
+    # the double-reporting anti-pattern the Prometheus docs warn against.
+    gateway = os.getenv('PUSHGATEWAY_URL')
+    if not gateway:
+        return
+    try:
+        push_to_gateway(gateway, job=job_name, registry=REGISTRY)
+        LOG.info(f'Pushed metrics to Pushgateway at {gateway}')
+    except Exception as e:
+        LOG.error(f'Failed to push metrics to Pushgateway: {e}')

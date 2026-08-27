@@ -1,0 +1,138 @@
+# Job, not CronJob or a long-running pod. A CronJob would fit a periodic
+# certification cadence (e.g. quarterly) — deliberately not the model
+# here; the repo's own README frames this as "continuously launchable...
+# not quarterly."
+#
+# Wave 2: /api/launch now dispatches a Job from this exact template
+# (loaded and lightly patched at runtime — the app=grc-campaign-run label
+# added below, campaign name passed as `args` — see dashboard/app.py's
+# _build_campaign_job_manifest()) instead of calling launch_campaign()
+# in-process, resolving the decision this comment used to flag. This
+# file stays the single source of truth for the Job's pod spec either
+# way — the dashboard doesn't hand-maintain a second copy that could
+# drift from this one.
+#
+# metadata.name is deliberately still the one fixed name below, not
+# generateName — that was tried first and reverted. A fixed name is what
+# makes Kubernetes' own atomic object-creation uniqueness the actual
+# duplicate-launch guard: two near-simultaneous `create`s for the same
+# name can only ever have one winner, enforced by the API server, no
+# race window. generateName plus a separate "list Jobs, check if one's
+# active" pre-check was tried first and proven racy live — two
+# near-simultaneous dispatches both passed the check and produced two
+# real, independently-completed campaigns. See docs/WAVE2_BUILD_LOG.md.
+#
+# This also means a CLI/Jenkins-triggered run (`kubectl create -f
+# k8s/certifier/job.yaml` or `kubectl create job --from=job/grc-campaign-run
+# <name> -n grc-p1`, same fixed name) and a dashboard-dispatched run share
+# one exclusion, not two independent ones — whichever create() call
+# reaches the API server first wins, regardless of which path it came
+# from.
+#
+# ttlSecondsAfterFinished: lets the cluster garbage-collect finished Jobs
+# and their Pods automatically, so grc-dashboard's Role
+# (k8s/rbac/grc-dashboard.yaml) never needs a `delete` grant just to keep
+# this namespace tidy. Kept short (60s, not the more typical 300s) on
+# purpose: because the name is fixed, the slot stays "taken" — and a
+# fresh launch attempt gets a 409 — for as long as the finished Job
+# lingers, even though nothing is actually running anymore. 60s bounds
+# that false-rejection window without needing a `delete` grant to close
+# it outright; the real fix for eliminating the window entirely would be
+# grc-dashboard deleting its own finished Job before retrying, which
+# would cost that extra RBAC verb — not worth it for a same-namespace,
+# single-operator campaign tool where back-to-back launches within a
+# minute of each other aren't a real workflow.
+#
+# Metrics: pushes to k8s/prometheus/pushgateway.yaml on completion
+# (PUSHGATEWAY_URL below) since this Job's pod is gone before Prometheus's
+# next scrape. push_metrics() runs AFTER launch_campaign() returns, not
+# inside it — see the comment on push_metrics() in cert_engine.py for why
+# order matters here. The dashboard deliberately does NOT push (see
+# k8s/prometheus/pushgateway.yaml) — its /metrics is scraped normally.
+#
+# Normal pod networking — reaches the Podman Keycloak at
+# https://DENYLIST_ENTRY_24:8443, whose cert now covers the LAN IP (see
+# k8s/README.md "Cross-project access model"). No hostNetwork needed.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: grc-campaign-run
+  namespace: grc-p1
+  labels:
+    app: grc-campaign-run
+spec:
+  backoffLimit: 1
+  ttlSecondsAfterFinished: 60
+  template:
+    metadata:
+      labels:
+        app: grc-campaign-run
+    spec:
+      restartPolicy: Never
+      # Wave 2 per-workload ServiceAccount audit: confirmed against
+      # cert_engine.py's launch_campaign()/push_metrics() — Keycloak Admin
+      # API, Bedrock, SNS, and local SQLite only, zero K8s API calls. This
+      # applies to both trigger paths (CLI/Jenkins and the dashboard's
+      # Job dispatch) since dashboard/app.py's
+      # _build_campaign_job_manifest() loads this file as-is and only
+      # patches the label and args — automountServiceAccountToken flows
+      # through unchanged either way.
+      automountServiceAccountToken: false
+      containers:
+        - name: cert-engine
+          image: localhost/grc-access-ai:latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - python3
+            - -c
+            - |
+              import sys, sqlite3
+              from certifier.cert_engine import launch_campaign, push_metrics
+              name = sys.argv[1] if len(sys.argv) > 1 else 'Campaign-K8s-Job'
+              try:
+                  cid = launch_campaign(name)
+                  push_metrics()
+                  print(f'Campaign {cid} complete')
+              except sqlite3.OperationalError as e:
+                  # This Job and the dashboard's in-process /api/launch both
+                  # write cert_evidence.db - see k8s/README.md known-gaps
+                  # for the concurrency constraint. "database is locked"
+                  # here almost always means they collided; anything else
+                  # from OperationalError is a genuine DB problem.
+                  print(f'DB write failed - likely a lock timeout from a concurrent campaign (dashboard or another Job run): {e}')
+                  sys.exit(1)
+              except Exception as e:
+                  print(f'Campaign failed: {e}')
+                  sys.exit(1)
+          envFrom:
+            - secretRef:
+                name: grc-aws-credentials
+            - secretRef:
+                name: grc-app-config
+          env:
+            - name: KC_CA_CERT
+              value: /etc/grc/certs/kc_ca.crt
+            - name: DB_PATH
+              value: /data/cert_evidence.db
+            - name: PUSHGATEWAY_URL
+              value: pushgateway.grc-p1.svc.cluster.local:9091
+          volumeMounts:
+            - name: kc-ca-cert
+              mountPath: /etc/grc/certs
+              readOnly: true
+            - name: cert-db-data
+              mountPath: /data
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
+      volumes:
+        - name: kc-ca-cert
+          secret:
+            secretName: grc-kc-ca-cert
+        - name: cert-db-data
+          persistentVolumeClaim:
+            claimName: cert-db-data-cert-db-0

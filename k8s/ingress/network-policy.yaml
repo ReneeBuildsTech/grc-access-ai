@@ -1,0 +1,171 @@
+# Wave 2 hardening. Scoped narrowly to the two pods Traefik's IngressRoute
+# actually reaches (grc-dashboard, oauth2-proxy) — Prometheus, Grafana,
+# cert-db, pushgateway, and Jobs (certifier) are deliberately left
+# untouched this wave. Namespace-wide default-deny is real, valuable work,
+# but its own scope: every legitimate egress path across the namespace
+# (AWS, external Keycloak, DNS, in-namespace scrape targets) needs
+# enumerating first, not folded into this pass under time pressure.
+#
+# Selectors and ports confirmed against the live cluster and this repo's
+# own code, not assumed:
+#   - Traefik: `kubectl get deploy traefik -n kube-system -o
+#     jsonpath='{.spec.selector.matchLabels}'` — same selector used in
+#     keycloak-iam-lab's Wave 2 NetworkPolicy work, single shared Traefik
+#     instance for both projects.
+#   - grc-dashboard serves BOTH the Traefik-routed UI traffic AND
+#     Prometheus's /metrics scrape on the same port 5001 (confirmed via
+#     k8s/prometheus/configmap.yaml's scrape target
+#     grc-dashboard.grc-p1.svc.cluster.local:5001) — Traefik-only ingress
+#     here would have silently broken scraping. Prometheus added as a
+#     second allowed source on the same port.
+#   - grc-dashboard's egress: the dashboard's "Launch New Campaign" button
+#     calls certifier/cert_engine.py's launch_campaign() in-process
+#     (confirmed via dashboard/app.py's import), which itself calls
+#     boto3 bedrock-runtime/sns (needs internet egress on 443) and
+#     KeycloakAdmin against KC_URL (the same Podman-host Keycloak at
+#     DENYLIST_ENTRY_24:8443 that oauth2-proxy's OIDC issuer already points
+#     at) — this pod is not a thin UI layer, it makes real outbound calls
+#     itself. No egress needed to cert-db: DB_PATH is a local SQLite file
+#     on a mounted PVC, not a network service.
+#   - oauth2-proxy's egress: --oidc-issuer-url in k8s/ingress/oauth2-proxy.yaml
+#     is https://DENYLIST_ENTRY_24:8443/realms/fintech-lab — same host as
+#     above, needed for OIDC discovery/token exchange.
+#   - Both pods need cluster DNS egress (coredns in kube-system) — without
+#     it, the Service-DNS and internet hostnames above can't resolve even
+#     though the IP/CIDR-level rules allow the traffic.
+#
+# 0.0.0.0/0:443 for AWS is intentionally broad on destination (Bedrock/SNS
+# regional endpoints aren't practical to pin to a static IP block) but
+# scoped to port 443 only, and explicitly excludes this cluster's own
+# pod/service CIDRs so it can't double as an accidental in-cluster
+# ingress-namespace bypass.
+#
+# Wave 2 addendum (2026-08-21): that exclusion is exactly why /api/launch's
+# new K8s Job dispatch broke on first live test here — MaxRetryError /
+# Connection refused dialing 10.43.0.1:443, the kubernetes.default.svc
+# ClusterIP. A genuinely new, legitimate egress need this pod didn't have
+# when this policy was written.
+#
+# First fix attempt — an ipBlock rule for 10.43.0.1/32:443 — did NOT work,
+# and it's worth recording why rather than leaving a dead rule in place:
+# this cluster's NetworkPolicy enforcement (k3s's bundled kube-router-based
+# controller) evaluates egress traffic to a Service ClusterIP *after*
+# kube-proxy's DNAT has already rewritten the destination — confirmed by
+# inspecting the live iptables/ipset state directly (the ipset for the
+# 10.43.0.1 rule was correctly populated and matched first in rule order,
+# yet the connection was still refused). By the time the policy chain
+# sees the packet, the destination is already the Service's real backend
+# — confirmed via `kubectl get endpoints kubernetes -n default`:
+# DENYLIST_ENTRY_24:6443, this VM's own LAN IP and the k3s apiserver's actual
+# advertised port, not the ClusterIP or the apiserver's internal
+# 127.0.0.1:6444 bind address. The rule below allows that real backend
+# instead, and was confirmed working live. Documented at this length
+# because it's a genuine, non-obvious implementation detail of this
+# specific NetworkPolicy controller, not something obvious from the K8s
+# API docs — the next person adding an in-cluster-API-server egress rule
+# here on a ClusterIP alone will hit the exact same dead end.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: grc-dashboard-network-policy
+  namespace: grc-p1
+spec:
+  podSelector:
+    matchLabels:
+      app: grc-dashboard
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+              app.kubernetes.io/instance: traefik-kube-system
+        - podSelector:
+            matchLabels:
+              app: prometheus
+      ports:
+        - port: 5001
+          protocol: TCP
+  egress:
+    - to:
+        - ipBlock:
+            cidr: DENYLIST_ENTRY_24/32
+      ports:
+        - port: 8443
+          protocol: TCP
+    - to:
+        - ipBlock:
+            cidr: DENYLIST_ENTRY_24/32
+      ports:
+        - port: 6443
+          protocol: TCP
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.42.0.0/16
+              - 10.43.0.0/16
+      ports:
+        - port: 443
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: oauth2-proxy-network-policy
+  namespace: grc-p1
+spec:
+  podSelector:
+    matchLabels:
+      app: oauth2-proxy
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+              app.kubernetes.io/instance: traefik-kube-system
+      ports:
+        - port: 4180
+          protocol: TCP
+  egress:
+    - to:
+        - ipBlock:
+            cidr: DENYLIST_ENTRY_24/32
+      ports:
+        - port: 8443
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP

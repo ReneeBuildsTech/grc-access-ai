@@ -1,0 +1,65 @@
+# Standalone Prometheus for this namespace rather than extending
+# keycloak-iam-lab's existing Wave 1 Prometheus (in the `keycloak`
+# namespace). Deliberate scoping choice: extending the other instance
+# would mean modifying its scrape config from this repo — cross-repo
+# entanglement the rest of this build avoided too (see k8s/README.md).
+# Tradeoff flagged, not silently made: that VM was already noted as
+# memory-constrained in keycloak-iam-lab's k8s/README.md, so this adds a
+# second small Prometheus+Grafana pair rather than reusing one. Sized
+# deliberately smaller than Wave 1's (one Flask /metrics target, not a
+# full Keycloak instance) to limit the added footprint. Revisit by
+# extending the shared instance if memory pressure becomes a real problem.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: grc-p1
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+    rule_files:
+      - /etc/prometheus/rules/*.yml
+    alerting:
+      alertmanagers:
+        # Wave 2: shared Alertmanager lives in keycloak-iam-lab's
+        # `keycloak` namespace, not duplicated here — one consistent
+        # alerting path per the confirmed Wave 2 architecture decision.
+        # See that repo's k8s/alertmanager/ and its Wave 2 build log.
+        - static_configs:
+            - targets:
+                - alertmanager.keycloak.svc.cluster.local:9093
+    scrape_configs:
+      - job_name: kube-state-metrics
+        metrics_path: /metrics
+        scheme: http
+        static_configs:
+          - targets:
+              # Shared instance in keycloak-iam-lab's `keycloak`
+              # namespace, scraped cross-namespace — same reasoning as
+              # the Alertmanager target above.
+              - kube-state-metrics.keycloak.svc.cluster.local:8080
+        metric_relabel_configs:
+          - source_labels: [namespace]
+            regex: grc-p1
+            action: keep
+      - job_name: grc-dashboard
+        metrics_path: /metrics
+        scheme: http
+        static_configs:
+          - targets:
+              - grc-dashboard.grc-p1.svc.cluster.local:5001
+            labels:
+              instance: grc-dashboard
+      - job_name: pushgateway
+        honor_labels: true # keep the `job` label the certifier Job pushed
+                            # (grc_certifier_job) instead of overwriting it
+                            # with "pushgateway" — standard Pushgateway
+                            # scrape config per the Prometheus docs.
+        metrics_path: /metrics
+        scheme: http
+        static_configs:
+          - targets:
+              - pushgateway.grc-p1.svc.cluster.local:9091
+            labels:
+              instance: pushgateway

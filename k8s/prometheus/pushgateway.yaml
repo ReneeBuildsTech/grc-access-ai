@@ -1,0 +1,56 @@
+# Exists for exactly one reason: k8s/certifier/job.yaml runs in an
+# ephemeral pod that's gone before Prometheus's next scrape, so its
+# in-process counters/histograms (grc_cert_decisions_total,
+# grc_bedrock_call_duration_seconds, grc_campaign_duration_seconds) would
+# otherwise never reach Grafana. The dashboard's own /metrics endpoint is
+# NOT pushed here — it's a long-running, normally-scrapable target, and
+# double-reporting the same metrics via both scrape and push is the
+# anti-pattern the Prometheus docs explicitly warn against. Pushgateway is
+# for the Job path only. See k8s/README.md.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pushgateway
+  namespace: grc-p1
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: pushgateway
+  template:
+    metadata:
+      labels:
+        app: pushgateway
+    spec:
+      # Wave 2 per-workload ServiceAccount audit: a passive HTTP metrics
+      # receiver, never calls the K8s API.
+      automountServiceAccountToken: false
+      containers:
+        - name: pushgateway
+          image: docker.io/prom/pushgateway:v1.11.0
+          ports:
+            - containerPort: 9091
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: 9091
+            initialDelaySeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pushgateway
+  namespace: grc-p1
+spec:
+  selector:
+    app: pushgateway
+  ports:
+    - port: 9091
+      targetPort: 9091

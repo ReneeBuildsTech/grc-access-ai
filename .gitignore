@@ -1,8 +1,11 @@
 .env
 venv/
+.ci-venv/
 __pycache__/
 *.pyc
 db/*.db
 logs/
 certs/*.crt
 certs/*.key
+k8s/secrets.env
+scripts/.redact_local.sh
