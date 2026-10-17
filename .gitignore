@@ -9,3 +9,5 @@ certs/*.crt
 certs/*.key
 k8s/secrets.env
 scripts/.redact_local.sh
+*.cast
+.claude/

@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-PROJECT_DIR="/home/user/grc-access-ai"
+PROJECT_DIR="${PROJECT_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
 RECORDINGS_DIR="${PROJECT_DIR}/recordings"
 mkdir -p "$RECORDINGS_DIR"
 NAME="${1:-}"
