@@ -48,7 +48,7 @@ for addr in "${REDACT_FULL_EMAILS[@]}"; do
     sed -i "s/${addr//./\\.}/[REDACTED_EMAIL]/g" "$TMP_FILE"
 done
 
-sed -i -E "s/${REDACT_PARTIAL_LOCALPART}(\+[A-Za-z0-9]+)?@gmail\.com/XDENYLIST_ENTRY_22TOKENSTART\1XDENYLIST_ENTRY_22TOKENEND/gi" "$TMP_FILE"
+sed -i -E "s/${REDACT_PARTIAL_LOCALPART}(\+[A-Za-z0-9]+)?@gmail\.com/REDACT_MARK_START\1REDACT_MARK_END/gi" "$TMP_FILE"
 
 sed -E \
   -e 's/AKIA[0-9A-Z]{16}/[REDACTED_AWS_ACCESS_KEY]/g' \
@@ -57,7 +57,7 @@ sed -E \
   -e 's/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/[REDACTED_EMAIL]/g' \
   "$TMP_FILE" > "$CAST_FILE"
 
-sed -i -E "s/XDENYLIST_ENTRY_22TOKENSTART(\+[A-Za-z0-9]*)?XDENYLIST_ENTRY_22TOKENEND/[REDACTED]\1@gmail.com/g" "$CAST_FILE"
+sed -i -E "s/REDACT_MARK_START(\+[A-Za-z0-9]*)?REDACT_MARK_END/[REDACTED]\1@gmail.com/g" "$CAST_FILE"
 
 for i in "${!ALLOWLIST_EMAILS[@]}"; do
     addr="${ALLOWLIST_EMAILS[$i]}"
