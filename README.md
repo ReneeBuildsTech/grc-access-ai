@@ -50,7 +50,7 @@ Changes to the Kubernetes manifests, RBAC grants, NetworkPolicies and Job dispat
 | User population | `alice` · `bob` · `carol` (seeded identities) | CDE-scoped employee and service accounts |
 | MFA signal | Keycloak `CONFIGURE_TOTP` required action state | Phishing-resistant MFA enforcement via IdP |
 | Network boundary | localhost · RHEL 10 VM (Hyper-V) | Segmented CDE VPC with identity perimeter |
-| IAM boundary | `GRCPlatformPolicy` — Bedrock + SNS + SSO read | Production least-privilege role scoped to CDE operations |
+| IAM boundary | `GRCPlatformPolicy` — this repo needs Bedrock + SNS + SSO read (the live shared policy is broader) | Production least-privilege role scoped to CDE operations |
 | Data classification | Seeded mock identities — no live PAN data | Live cardholder data environment |
 
 **Mock data:** Keycloak `fintech-lab` realm is seeded with three identities at deployment. MFA state is deliberately varied to produce both CERTIFY and REVOKE outcomes for demonstration.
@@ -142,7 +142,7 @@ Compliance controls: PCI DSS v4.0 Req 8.4.2 · NIST SP 800-53 IA-5 · SI-10 · A
 | AI / ML | Amazon Bedrock — Claude Sonnet 4.6 | Structured compliance reasoning with citation enforcement via prompt engineering |
 | Evidence store | SQLite (`db/cert_evidence.db`) | Append-only audit ledger; zero external dependency for portability |
 | Alerting | Amazon SNS | Shared alerting channel reused across grc-compliance-monitor, iam-auditor-ai, and GRC platform |
-| IAM | `GRCPlatformPolicy` | Scoped to Bedrock invoke + SNS publish + SSO read — no wildcard actions |
+| IAM | `GRCPlatformPolicy` | This repo needs Bedrock invoke, SNS publish and SSO read only (`grc-platform-policy.json`, no wildcard actions); the live shared policy is broader |
 | Config | python-dotenv | Secrets isolated to `.env`; never in source control |
 | Runtime | RHEL 10 VM (Hyper-V) | Consistent platform across all portfolio projects |
 
@@ -172,7 +172,7 @@ Compliance controls: PCI DSS v4.0 Req 8.4.2 · NIST SP 800-53 IA-5 · SI-10 · A
 | AI certification decisions | Bedrock CERTIFY / REVOKE with mandatory Req 8.4.2 citation | `certifier/cert_engine.py` | PCI DSS Req 8.4.2 |
 | Prompt injection protection | `_sanitize_input()` strips injection patterns pre-invocation | `certifier/cert_engine.py` | NIST SP 800-53 SI-10 |
 | Output validation | `_parse_recommendation()` with negation detection | `certifier/cert_engine.py` | NIST SP 800-53 SI-10 |
-| IAM least privilege | `GRCPlatformPolicy` scoped to specific actions and ARNs | AWS IAM | NIST SP 800-53 AC-6 |
+| IAM least privilege | Minimal policy for this repo in `grc-platform-policy.json` (specific actions, no wildcard actions); the live shared `GRCPlatformPolicy` is broader | AWS IAM | NIST SP 800-53 AC-6 |
 | MFA authenticator management | TOTP via Keycloak browser flow | Keycloak realm config | NIST SP 800-53 IA-5 |
 | Audit evidence, append-only by convention | Append-only SQLite with schema pre-flight validation | `db/init_db.py` · `cert_engine.py` | PCI DSS Req 10.5 |
 | REVOKE alerting | SNS publish on every non-compliant decision | `certifier/cert_engine.py` | PCI DSS Req 10.8 |
@@ -190,7 +190,7 @@ Compliance controls: PCI DSS v4.0 Req 8.4.2 · NIST SP 800-53 IA-5 · SI-10 · A
 | | Req 10.8 | Alert on control failures | SNS fires on every REVOKE — non-compliant identity flagged within campaign runtime |
 | **NIST SP 800-53 r5** | IA-5 | Authenticator Management | `CONFIGURE_TOTP` required action enforced on all `fintech-lab` realm users |
 | | SI-10 | Information Input Validation | `_sanitize_input()` + `_parse_recommendation()` guard Bedrock invocation and output parsing |
-| | AC-6 | Least Privilege | `GRCPlatformPolicy` scoped to Bedrock invoke, SNS publish, SSO / Identity Store read only |
+| | AC-6 | Least Privilege | Minimal policy in `grc-platform-policy.json` limited to Bedrock invoke, SNS publish, SSO / Identity Store read; the live shared `GRCPlatformPolicy` is broader |
 | | SI-17 | Fail-Safe Procedures | REVOKE returned as default on any Bedrock failure — no silent pass-through on error |
 
 > **QSA Evidence Pointer:** Primary audit artifacts for this project:

@@ -29,7 +29,7 @@ You will receive a response within **72 hours**. If the vulnerability is confirm
 | Control | Implementation |
 |---|---|
 | No secrets in source control | `.env` gitignored; `.env.example` contains placeholder values only |
-| IAM least privilege | `GRCPlatformPolicy` scoped to Bedrock invoke, SNS publish, and SSO/Identity Store read |
+| IAM least privilege | Minimal policy in `grc-platform-policy.json` limited to Bedrock invoke, SNS publish, and SSO/Identity Store read; the live shared `GRCPlatformPolicy` is broader |
 | Prompt injection protection | `_sanitize_input()` in `cert_engine.py` strips common injection patterns before Bedrock invocation |
 | Output validation | `_parse_recommendation()` with negation detection prevents false CERTIFY on negated phrasing |
 | CA certificate trust | All Keycloak connections use `KC_CA_CERT` env var pointing to `certs/kc_ca.crt`; `verify=False` is never used |

@@ -126,6 +126,8 @@ Before the first `INSERT`, `launch_campaign()` compares the live `cert_decisions
 | `IdentityCenterRead` | `sso:ListAccountAssignments`, `identitystore:DescribeUser` | `*` |
 
 > Note: `BedrockInference` uses wildcard resource — scope to specific model ARNs in production.
+>
+> The table lists what this repo needs; the live shared `GRCPlatformPolicy` also carries grc-compliance-monitor's permissions.
 
 ---
 
