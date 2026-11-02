@@ -13,7 +13,7 @@
 #   the walkthrough. See k8s/README.md.
 #
 # Normal pod networking — oauth2-proxy's backend OIDC calls (discovery,
-# token exchange) go to https://DENYLIST_ENTRY_24:8443, matching the Podman
+# token exchange) go to https://<node-ip>:8443, matching the Podman
 # Keycloak cert's SAN now that it's been reissued to cover the LAN IP.
 # --provider-ca-file trusts that cert properly; no hostNetwork needed.
 apiVersion: apps/v1
@@ -41,7 +41,7 @@ spec:
           image: quay.io/oauth2-proxy/oauth2-proxy:v7.7.1
           args:
             - --provider=oidc
-            - --oidc-issuer-url=https://DENYLIST_ENTRY_24:8443/realms/fintech-lab
+            - --oidc-issuer-url=https://<node-ip>:8443/realms/fintech-lab
             - --provider-ca-file=/etc/grc/certs/kc_ca.crt
             - --client-id=oidc-web-app
             - --redirect-url=https://grc-dashboard.lab/oauth2/callback

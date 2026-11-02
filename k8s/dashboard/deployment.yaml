@@ -1,5 +1,5 @@
 # Normal pod networking — no hostNetwork. The Podman-based Keycloak this
-# repo talks to (realm fintech-lab, KC_URL=https://DENYLIST_ENTRY_24:8443) had
+# repo talks to (realm fintech-lab, KC_URL=https://<node-ip>:8443) had
 # its TLS cert reissued to add the VM's LAN IP as a SAN (see
 # k8s/README.md "Cross-project access model"), so a regular cluster-network
 # pod can now TLS-verify it directly — no network-isolation workaround

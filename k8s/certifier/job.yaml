@@ -51,7 +51,7 @@
 # k8s/prometheus/pushgateway.yaml) — its /metrics is scraped normally.
 #
 # Normal pod networking — reaches the Podman Keycloak at
-# https://DENYLIST_ENTRY_24:8443, whose cert now covers the LAN IP (see
+# https://<node-ip>:8443, whose cert now covers the LAN IP (see
 # k8s/README.md "Cross-project access model"). No hostNetwork needed.
 apiVersion: batch/v1
 kind: Job

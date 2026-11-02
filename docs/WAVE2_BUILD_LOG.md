@@ -47,7 +47,7 @@ log.
   (confirmed via `dashboard/app.py`'s import), which itself calls
   `boto3` `bedrock-runtime`/`sns` (needs internet egress on 443) and
   `KeycloakAdmin(server_url=KC_URL, ...)` against the same
-  Podman-hosted Keycloak (`DENYLIST_ENTRY_24:8443`) that oauth2-proxy's OIDC
+  Podman-hosted Keycloak (`<node-ip>:8443`) that oauth2-proxy's OIDC
   issuer already points at. This pod is not a thin UI layer sitting
   behind oauth2-proxy — it makes real outbound calls itself, and the
   egress rules had to account for that. No egress needed to `cert-db`:
@@ -55,7 +55,7 @@ log.
   service.
 - **oauth2-proxy's egress**: `--oidc-issuer-url` in
   `k8s/ingress/oauth2-proxy.yaml` is
-  `https://DENYLIST_ENTRY_24:8443/realms/fintech-lab` — same host as above,
+  `https://<node-ip>:8443/realms/fintech-lab` — same host as above,
   needed for OIDC discovery and token exchange.
 - Both pods need cluster DNS egress (`coredns`/`kube-dns` in
   `kube-system`, `k8s-app=kube-dns`) — without it, the Service-DNS and
@@ -98,7 +98,7 @@ assumed from the rule text:**
   doing a real DNS resolution + HTTPS GET to `checkip.amazonaws.com`
   (200 OK) to prove the DNS-egress and `0.0.0.0/0:443` rules work,
   without spending real Bedrock/SNS API calls just to test networking.
-  Then a raw TLS handshake to `DENYLIST_ENTRY_24:8443` succeeded
+  Then a raw TLS handshake to `<node-ip>:8443` succeeded
   (`TLS_AES_256_GCM_SHA384`), proving the Keycloak `ipBlock` egress rule.
 - `oauth2-proxy`'s image has no shell to exec into, and its existing
   connection to Keycloak predated this policy (pod had been running
@@ -532,7 +532,7 @@ kube-router-based implementation) evaluates egress **after**
 kube-proxy's Service DNAT, so by the time the policy chain sees the
 packet, the destination is no longer the ClusterIP — confirmed via
 `kubectl get endpoints kubernetes -n default`: the real backend is
-`DENYLIST_ENTRY_24:6443`, this VM's own LAN IP. Rule changed to allow that
+`<node-ip>:6443`, this VM's own LAN IP. Rule changed to allow that
 instead; confirmed working via a direct socket test before retrying
 the actual endpoint. Documented at length in
 `k8s/ingress/network-policy.yaml` itself — a real, non-obvious
@@ -625,7 +625,7 @@ either/or.
   (`batch`/`jobs`: create/get/list/watch only) + RoleBinding.
 - `k8s/dashboard/deployment.yaml` — `serviceAccountName: grc-dashboard`.
 - `k8s/ingress/network-policy.yaml` — egress rule for the K8s API
-  server's real (post-DNAT) backend, `DENYLIST_ENTRY_24:6443`.
+  server's real (post-DNAT) backend, `<node-ip>:6443`.
 - `requirements.txt` — `kubernetes==36.0.3`, `PyYAML==6.0.3`, and their
   real transitive dependencies.
 

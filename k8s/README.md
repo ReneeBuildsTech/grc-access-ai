@@ -1,7 +1,7 @@
 # Wave 1: K8s + Prometheus + Grafana + Jenkins foundation
 
 Built against the **existing Podman-based Keycloak** (realm `fintech-lab`,
-`https://DENYLIST_ENTRY_24:8443` — the same instance `cert_engine.py` has
+`https://<node-ip>:8443` — the same instance `cert_engine.py` has
 always used) on the same single-node k3s cluster (`rhel10-iam.local`) that
 hosts keycloak-iam-lab's Wave 1. This is a separate namespace (`grc-p1`)
 from that project's `keycloak` namespace. The only thing touched outside
@@ -114,7 +114,7 @@ is deliberately pointed at the Podman instance for this reason.
 **The cert problem, and how it was actually fixed.** The Podman
 Keycloak's TLS cert SAN was originally `{localhost, keycloak, 127.0.0.1}`
 — confirmed via `openssl s_client` — and did not cover the VM's LAN IP
-(`DENYLIST_ENTRY_24`). Reaching it from a normal pod meant connecting via
+(`<node-ip>`). Reaching it from a normal pod meant connecting via
 that LAN IP, which failed TLS hostname verification. The first pass at
 this build worked around it with `hostNetwork: true` on every workload
 that talks to Keycloak — a real regression against the network isolation
@@ -126,7 +126,7 @@ rather than left in place. The actual fix:
    key was still on disk, so this didn't require re-distributing a new CA
    trust anchor to anything that already trusts `ca.crt`, including
    `grc-access-ai/certs/kc_ca.crt`). New SAN:
-   `DNS:localhost, DNS:keycloak, DNS:rhel10-iam.local, IP:127.0.0.1, IP:DENYLIST_ENTRY_24`.
+   `DNS:localhost, DNS:keycloak, DNS:rhel10-iam.local, IP:127.0.0.1, IP:<node-ip>`.
    Same subject, same key size (2048-bit RSA), same 1-year validity
    pattern as the cert it replaced. Old cert/key backed up outside the
    git repo tree (`~/keycloak-cert-backups/`, not `certs/backup-*/` —
@@ -145,7 +145,7 @@ rather than left in place. The actual fix:
    original file actually had.
 3. **Verified from inside the k3s pod network**, not just the host —
    `kubectl run` a throwaway pod, `openssl s_client -CAfile ca.crt`
-   against `DENYLIST_ENTRY_24:8443`: `Verify return code: 0 (ok)`. Confirmed
+   against `<node-ip>:8443`: `Verify return code: 0 (ok)`. Confirmed
    again with a plain `curl --cacert ca.crt` (no `-k`): `HTTP 200`. Both
    from a pod inside the `keycloak` namespace's network, not the VM shell.
 
@@ -153,7 +153,7 @@ With that in place, `hostNetwork: true` and
 `dnsPolicy: ClusterFirstWithHostNet` were removed from
 `dashboard/deployment.yaml`, `certifier/job.yaml`, and
 `ingress/oauth2-proxy.yaml`, and `KC_URL` (and oauth2-proxy's
-`--oidc-issuer-url`) now point at `https://DENYLIST_ENTRY_24:8443` instead of
+`--oidc-issuer-url`) now point at `https://<node-ip>:8443` instead of
 `https://localhost:8443`. All three workloads go through normal Service
 networking again — no host network namespace sharing.
 
@@ -299,7 +299,7 @@ build pass only; verification is walkthrough-stage work.
 6. ~~`hostNetwork: true` workaround~~ — **fixed.** Podman Keycloak's cert
    reissued with the LAN IP as a SAN (see "Cross-project access model"),
    normal pod networking restored. Residual smell: `KC_URL` hardcodes the
-   VM's current LAN IP (`DENYLIST_ENTRY_24`), which would need updating (and
+   VM's current LAN IP (`<node-ip>`), which would need updating (and
    the cert reissuing again) if that IP ever changes.
 7. **SQLite concurrency between the Job path and the dashboard's former
    in-process path was a real but low-severity gap, mitigated, then removed
