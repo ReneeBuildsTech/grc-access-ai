@@ -22,6 +22,12 @@ The result is a certification campaign that produces QSA-ready audit artifacts o
 
 ---
 
+## Verification Standard
+
+Every change in this repo is held to the same rule: a config that "looks right" isn't verified until it's been proven against a real denial attempt, a real restart, or the exact conditions that broke a prior version of it. The `/api/launch` duplicate-campaign fix, for example, was itself racy on the first attempt — caught only by re-running the exact tight-timing double-click that broke the original bug, not by a comfortably-spaced retest. RBAC grants and NetworkPolicies get negative-tested, not just applied, and when a first fix attempt turns out wrong (a NetworkPolicy rule that didn't actually work, an RBAC identity that was reused on assumption rather than checked), that's documented as a correction in the build log, not quietly replaced. Full methodology and the real examples behind it: [ADR-0001](docs/adr/0001-verification-methodology.md).
+
+---
+
 ## Threat Model
 
 **Adversary:** An insider threat or compromised identity attempting to retain access to the simulated CDE after their role or MFA posture has changed — exploiting infrequent or manual review cycles.
