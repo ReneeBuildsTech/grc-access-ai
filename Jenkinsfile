@@ -40,7 +40,7 @@ pipeline {
             steps {
                 sh '''
                     if [ -z "$(find tests -type f -name '*.py' 2>/dev/null)" ]; then
-                        echo "WARNING: tests/ exists but contains no test files. No automated tests run."
+                        echo "WARNING: no test files found under tests/. No automated tests run."
                         echo "Flagging for a decision, not blocking the build on it."
                     else
                         . .ci-venv/bin/activate
