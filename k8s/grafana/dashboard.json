@@ -31,7 +31,7 @@
     {
       "id": 2,
       "title": "Bedrock Call Latency (p95)",
-      "description": "Prometheus histogram grc_bedrock_call_duration_seconds - genuine per-call latency, no equivalent stored in SQLite (the DB only has decision outcomes, not timing). Job-triggered contributions arrive via Pushgateway as a static value between pushes, not a continuously-incrementing counter - rate() renders them as a brief spike right after each Job run rather than a smooth trend, unlike the dashboard-triggered series. See k8s/README.md known-gaps.",
+      "description": "Prometheus histogram grc_bedrock_call_duration_seconds - genuine per-call latency, no equivalent stored in SQLite (the DB only has decision outcomes, not timing). The series arrives via Pushgateway from the campaign Job as a static value between pushes, not a continuously-incrementing counter - rate() renders it as a brief spike right after each Job run rather than a smooth trend. See k8s/README.md known-gaps.",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
@@ -47,7 +47,7 @@
     {
       "id": 3,
       "title": "Campaign Duration (p95)",
-      "description": "Prometheus histogram grc_campaign_duration_seconds, wrapping launch_campaign() end-to-end. Reflects both trigger paths - dashboard-triggered runs via the normal /metrics scrape, and Job-triggered runs via Pushgateway (k8s/certifier/job.yaml calls push_metrics() on completion). The query below has no job= filter, so both are blended into one quantile with no way to tell which contributed. The Job-triggered series is also a static value between pushes rather than a continuously-incrementing counter, so rate() renders it as a brief spike right after each Job run, not a smooth trend. See k8s/README.md known-gaps.",
+      "description": "Prometheus histogram grc_campaign_duration_seconds, wrapping launch_campaign() end-to-end. Reflects Job-triggered runs only: the series arrives via Pushgateway (k8s/certifier/job.yaml calls push_metrics() on completion). The query below has no job= filter. The series is also a static value between pushes rather than a continuously-incrementing counter, so rate() renders it as a brief spike right after each Job run, not a smooth trend. See k8s/README.md known-gaps.",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
@@ -63,7 +63,7 @@
     {
       "id": 4,
       "title": "Bedrock Call Error Rate",
-      "description": "grc_bedrock_call_errors_total / total calls. Same fail-secure path that defaults to REVOKE on any Bedrock exception - this panel is what would show that fallback kicking in at scale. Job-triggered contributions arrive via Pushgateway as a static value between pushes, not a continuously-incrementing counter - rate() renders them as a brief spike right after each Job run rather than a smooth trend, unlike the dashboard-triggered series. See k8s/README.md known-gaps.",
+      "description": "grc_bedrock_call_errors_total / total calls. Same fail-secure path that defaults to REVOKE on any Bedrock exception - this panel is what would show that fallback kicking in at scale. The series arrives via Pushgateway from the campaign Job as a static value between pushes, not a continuously-incrementing counter - rate() renders it as a brief spike right after each Job run rather than a smooth trend. See k8s/README.md known-gaps.",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
