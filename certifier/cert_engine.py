@@ -197,7 +197,7 @@ def launch_campaign(campaign_name: str) -> int:
     if revoke_users:
         _get_sns().publish(
             TopicArn=SNS_ARN,
-            Subject='[GRC P1] Access Certification REVOKE Alert',
+            Subject='[grc-access-ai] Access Certification REVOKE Alert',
             Message=f'Campaign: {campaign_name}\nREVOKE decisions: {revoke_users}'
         )
         LOG.warning(f'SNS alert sent. REVOKE users: {revoke_users}')

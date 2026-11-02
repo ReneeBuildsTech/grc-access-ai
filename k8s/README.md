@@ -182,17 +182,15 @@ static-IP-in-config smell worth knowing about.
   here but would not be portable to a multi-node cluster.
 
 - **Job, not CronJob, for the cert engine** — `launch_campaign()` is
-  triggered on-demand (dashboard button → in-process call), not on a
+  triggered on-demand (dashboard button → Job dispatch), not on a
   schedule; the repo's own README frames the whole point as "continuously
   launchable... not quarterly." A CronJob would fit a periodic
   certification cadence, which isn't this repo's model. See the comment
-  block in `certifier/job.yaml` for the bigger flag: the dashboard's
-  `/api/launch` still calls `launch_campaign()` in-process, unchanged —
-  this Job is an *additional* CLI/Jenkins-triggered path, not a
-  replacement for the existing trigger. Refactoring `/api/launch` to
-  dispatch this Job via the Kubernetes API (proper decoupling, needs
-  RBAC + the `kubernetes` Python client) is flagged as future work, not
-  done this pass.
+  block in `certifier/job.yaml` for the details: the dashboard's
+  `/api/launch` dispatches this Job through the Kubernetes API (the
+  `kubernetes` Python client, with RBAC in `k8s/rbac/grc-dashboard.yaml`),
+  and the Job's fixed name also blocks a concurrent CLI/Jenkins-triggered
+  run.
 
 - **Standalone Prometheus + Grafana in `grc-p1`, not extending Wave 1's**
   — keycloak-iam-lab's k8s/README.md already flagged the VM as
@@ -280,9 +278,9 @@ build pass only; verification is walkthrough-stage work.
 
 1. ~~`oidc-web-app` redirect URI~~ — **done.** Added additively, existing
    `https://localhost:3000/*` entry untouched.
-2. **`/api/launch` still runs in-process**, not via the new Job — decide
-   whether to refactor this wave or leave it (RBAC + `kubernetes` client
-   needed either way).
+2. ~~`/api/launch` still runs in-process~~ — **done.** It dispatches the
+   Job through the Kubernetes API (`dashboard/app.py`,
+   `k8s/rbac/grc-dashboard.yaml`).
 3. ~~No Pushgateway~~ — **done.** Job-triggered campaign runs now push to
    `k8s/prometheus/pushgateway.yaml` on completion; verified end-to-end
    locally before wiring in.
@@ -303,9 +301,10 @@ build pass only; verification is walkthrough-stage work.
    normal pod networking restored. Residual smell: `KC_URL` hardcodes the
    VM's current LAN IP (`DENYLIST_ENTRY_24`), which would need updating (and
    the cert reissuing again) if that IP ever changes.
-7. **SQLite concurrency between the Job path and the dashboard's
-   in-process path is a real but low-severity gap, mitigated not solved.**
-   `k8s/certifier/job.yaml` and the dashboard's `/api/launch` both write
+7. **SQLite concurrency between the Job path and the dashboard's former
+   in-process path was a real but low-severity gap, mitigated, then removed
+   by the Job-dispatch refactor.** Before that refactor,
+   `k8s/certifier/job.yaml` and the dashboard's `/api/launch` both wrote
    `cert_evidence.db` on the same PVC. Investigated before deciding on a
    fix: SQLite's own transaction/locking protocol makes corruption from
    this **not possible** — each campaign's writes are atomic commits, and
@@ -318,35 +317,34 @@ build pass only; verification is walkthrough-stage work.
    the Job's inline command catches `sqlite3.OperationalError` specifically
    (distinguishing "lock timeout, likely concurrent campaign" from other
    failures) and exits non-zero so `backoffLimit: 1` still applies as a
-   backstop; the dashboard's existing `except Exception` on `/api/launch`
-   already covered its side. Deliberately **not** implemented: WAL mode, a
+   backstop; the dashboard's `except Exception` on `/api/launch` covered
+   its side while that path was in-process. Deliberately **not** implemented: WAL mode, a
    retry loop, or a K8s-level lock (Lease object or similar) — the actual
    risk here (an occasional failed run under a same-instant collision,
    recoverable by re-triggering) doesn't justify that engineering weight
-   for Wave 1. Real fix is item 2 above — Wave 2's planned Job-dispatch
-   refactor (route `/api/launch` through the Kubernetes API instead of
-   calling `launch_campaign()` in-process) removes the second write path
-   entirely, which removes this constraint rather than just mitigating it.
-8. **Panels 2, 3, and 4's PromQL blends dashboard-scraped and
-   Pushgateway-sourced data with no way to distinguish them, and the
-   Pushgateway side doesn't behave like a real Prometheus counter.**
+   for Wave 1. The real fix was item 2 above — the Wave 2 Job-dispatch
+   refactor, now done (`/api/launch` goes through the Kubernetes API
+   instead of calling `launch_campaign()` in-process) — which removed the
+   second write path entirely and so removed this constraint rather than
+   just mitigating it.
+8. **Panels 2, 3, and 4's PromQL has no `job=` filter, and the
+   Pushgateway-sourced series doesn't behave like a real Prometheus
+   counter.**
    `grc_bedrock_call_duration_seconds`, `grc_campaign_duration_seconds`,
-   and `grc_bedrock_call_errors_total` are all registered in the same
-   default `prometheus_client` registry, so they show up from both the
-   `grc-dashboard` scrape target (dashboard-triggered runs, a genuinely
-   live incrementing series) and the `pushgateway` scrape target
-   (Job-triggered runs, pushed once per Job completion). None of the
-   three queries have a `job=` filter, so `sum(...) by (le)` /
-   `sum(rate(...))` blends both into one number with no way to tell which
-   contributed. Separately, Pushgateway serves the same last-pushed value
+   and `grc_bedrock_call_errors_total` are registered in `cert_engine.py`.
+   `dashboard/app.py` no longer imports `cert_engine`, so the
+   `grc-dashboard` scrape target no longer carries them; they arrive
+   through the `pushgateway` scrape target (Job-triggered runs, pushed
+   once per Job completion). None of the three queries have a `job=`
+   filter. Separately, Pushgateway serves the same last-pushed value
    on every scrape until the next push overwrites it — `rate()` needs a
    genuinely changing series to mean anything, so the Job-triggered
    contribution shows up as a brief spike right after each Job run and
-   ~0 the rest of the time, not a smooth trend like the dashboard-scraped
-   series. Documented on each panel's `description` field rather than
-   fixed — the real fix is the same Wave 2 Job-dispatch refactor as item
-   2/7: once `/api/launch` dispatches a real K8s Job instead of running
-   in-process, Job-triggered runs could report through that Job's own
+   ~0 the rest of the time, not a smooth trend. Documented on each panel's `description` field rather than
+   fixed — the Wave 2 Job-dispatch refactor from item 2/7 is now done:
+   `/api/launch` dispatches a real K8s Job instead of running in-process,
+   and `dashboard/app.py` no longer imports `cert_engine`.
+   Job-triggered runs could report through that Job's own
    scrapeable `/metrics` (if it stayed alive long enough) or a properly
    time-scoped push, rather than through Pushgateway's
    push-once-and-go-stale pattern. Splitting the queries with an explicit

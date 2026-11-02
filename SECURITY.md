@@ -1,4 +1,4 @@
-# Security Policy — GRC P1 Access Certification Platform
+# Security Policy — grc-access-ai Access Certification Platform
 
 ## Supported Versions
 

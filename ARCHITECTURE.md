@@ -1,8 +1,8 @@
-# Architecture — GRC P1 Access Certification Platform
+# Architecture — grc-access-ai Access Certification Platform
 
 ## Overview
 
-GRC P1 is a four-layer AI-hardened access certification pipeline targeting PCI DSS Req 8.4.2 (MFA enforcement for all non-console CDE access). Each layer has a single responsibility. Evidence flows downward through the stack; no layer reads from a layer below it.
+grc-access-ai is a four-layer AI-hardened access certification pipeline targeting PCI DSS Req 8.4.2 (MFA enforcement for all non-console CDE access). Each layer has a single responsibility. Evidence flows downward through the stack; no layer reads from a layer below it.
 
 ---
 
@@ -105,7 +105,7 @@ Before the first `INSERT`, `launch_campaign()` compares the live `cert_decisions
 
 ### Amazon SNS
 
-- **Topic:** `okta-siem-alerts` — shared with P2 and later pipeline stages
+- **Topic:** `okta-siem-alerts` — shared with grc-compliance-monitor and later pipeline stages
 - **Trigger:** Published at end of `launch_campaign()` if `revoke_users` list is non-empty
 - **Payload:** Campaign name + list of REVOKE usernames
 - **Subscription:** Email to operator address
@@ -173,6 +173,6 @@ Both VMs (`<iam-host>` and the GRC host) share IP `<internal-host-ip>` on a sing
 
 All credentials are in `.env` (gitignored). `.env.example` contains only placeholder values. No credentials appear in source files. The `.env` file is resolved relative to each module's own location (`Path(__file__).resolve().parent.parent / '.env'`) so it loads correctly regardless of the working directory the script is invoked from, or which machine/user checked out the repo.
 
-### P2 integration contract
+### grc-compliance-monitor integration contract
 
-P2 (`grc_compliance_monitor`) extends `GRCPlatformPolicy` with EventBridge, Lambda, and AWS Config permissions. It shares the `okta-siem-alerts` SNS topic. The SQLite evidence store from P1 is not shared with P2 — each project maintains its own evidence store.
+grc-compliance-monitor extends `GRCPlatformPolicy` with EventBridge, Lambda, and AWS Config permissions. It shares the `okta-siem-alerts` SNS topic. The SQLite evidence store from grc-access-ai is not shared with grc-compliance-monitor — each project maintains its own evidence store.

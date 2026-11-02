@@ -685,3 +685,5 @@ All five Deployments + the StatefulSet rolled out cleanly
   `launch_campaign()`, but wasn't named in this task's scope and isn't
   currently network-policy-governed at all. Worth folding into the same
   namespace-wide pass above rather than a one-off addition now.
+
+Correction (2026-11-01): `JobFailed` and `BedrockErrorSpike` were later live-fired; see the entries at lines 264 to 414 of this file.

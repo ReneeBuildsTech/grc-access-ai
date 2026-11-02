@@ -1,4 +1,4 @@
-# Compliance Mapping — GRC P1 Access Certification Platform
+# Compliance Mapping — grc-access-ai Access Certification Platform
 ## Keycloak · Amazon Bedrock · SQLite Immutable Evidence · SNS Alerting
 
 This document is the full control-by-control mapping referenced from README's "Regulatory Framework Alignment" summary table. Each entry includes the framework, control identifier, requirement description, and the specific implementation evidence in this codebase.

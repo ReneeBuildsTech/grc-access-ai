@@ -74,7 +74,7 @@ def _build_campaign_job_manifest(campaign_name: str) -> dict:
 
 TEMPLATE = '''
 <!DOCTYPE html><html><head>
-<title>GRC P1 - Access Certification</title>
+<title>grc-access-ai - Access Certification</title>
 <style>
 body{font-family:Arial,sans-serif;background:#0d1117;color:#e6edf3;padding:2rem;}
 h1{color:#2E75B6;}
@@ -86,7 +86,7 @@ td{border:1px solid #333;padding:8px;}
 button{background:#2E75B6;color:white;padding:8px 16px;border:none;cursor:pointer;border-radius:4px;}
 button:disabled{background:#555;cursor:not-allowed;}
 </style></head><body>
-<h1>Access Certification Platform - GRC P1</h1>
+<h1>Access Certification Platform - grc-access-ai</h1>
 <button id="launchBtn" onclick="launchCampaign()">Launch New Campaign</button>
 <script>
 function setLaunching(on, label) {

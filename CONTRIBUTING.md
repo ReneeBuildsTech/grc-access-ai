@@ -1,4 +1,4 @@
-# Contributing — GRC P1 Access Certification Platform
+# Contributing — grc-access-ai Access Certification Platform
 
 This is a portfolio project maintained by a single operator. External contributions are welcome but scope is intentionally narrow.
 
