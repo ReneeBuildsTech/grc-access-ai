@@ -159,7 +159,7 @@ This repo's own `certifier/cert_engine.py` was the reference
 implementation checked before building anything: plain AWS access-key
 Secret (`grc-aws-credentials`) via `envFrom`, `boto3.client('sns',
 region_name=...)` relying on the default credential chain (no explicit
-keys in code), `sns.publish(TopicArn=..., Subject='[GRC P1] ...',
+keys in code), `sns.publish(TopicArn=..., Subject='[grc-access-ai] ...',
 Message=...)`. Alertmanager's new `sns_configs` receiver
 (keycloak-iam-lab) mirrors this exactly — `sigv4.region` set but
 `access_key`/`secret_key` deliberately omitted so it picks up env vars
@@ -167,7 +167,7 @@ the same way this repo's own boto3 client does.
 
 The existing `okta-siem-alerts` SNS topic this repo already publishes
 REVOKE alerts to turned out to be a **pre-existing, shared,
-cross-project topic** — not created fresh for GRC P1 (confirmed via
+cross-project topic** — not created fresh for grc-access-ai (confirmed via
 `aws sns get-topic-attributes`/`list-subscriptions-by-topic`). Per the
 confirmed decision, the new Wave 2 infra alerts go to a **separate**,
 newly-created topic (`wave2-infra-alerts`) instead — this repo's

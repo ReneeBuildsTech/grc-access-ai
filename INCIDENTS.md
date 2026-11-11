@@ -1,6 +1,6 @@
-# Incident Log — GRC P1 Access Certification Platform
+# Incident Log — grc-access-ai Access Certification Platform
 
-This file documents operational incidents that occurred during the initial build and deployment of GRC P1. Incidents are recorded to support post-incident review, inform future operators, and satisfy audit trail requirements.
+This file documents operational incidents that occurred during the initial build and deployment of grc-access-ai. Incidents are recorded to support post-incident review, inform future operators, and satisfy audit trail requirements.
 
 ---
 
@@ -22,7 +22,7 @@ This file documents operational incidents that occurred during the initial build
 
 During execution of `enforce_totp.py`, the `CONFIGURE_TOTP` required action was applied to the Keycloak `admin` account in the `master` realm. This blocked all subsequent token issuance for the admin user, rendering the Keycloak Admin API inaccessible and halting the build pipeline. Recovery required direct Postgres database intervention and in-container kcadm operations.
 
-> **Note:** `enforce_totp.py` is not part of this repository — it's the TOTP-enforcement script from [keycloak-iam-lab](https://github.com/ReneeBuildsTech/keycloak-iam-lab), run against the shared `fintech-lab` realm that GRC P1 (this project) certifies identities against. This incident happened while bootstrapping that realm's MFA state, not from code in this repo.
+> **Note:** `enforce_totp.py` is not part of this repository — it's the TOTP-enforcement script from [keycloak-iam-lab](https://github.com/ReneeBuildsTech/keycloak-iam-lab), run against the shared `fintech-lab` realm that grc-access-ai (this project) certifies identities against. This incident happened while bootstrapping that realm's MFA state, not from code in this repo.
 
 ---
 
@@ -134,4 +134,4 @@ The admin account was created during Keycloak bootstrap with `email_verified = f
 
 ---
 
-*No additional incidents recorded for GRC P1 v1.0.0.*
+*No additional incidents recorded for grc-access-ai v1.0.0.*
