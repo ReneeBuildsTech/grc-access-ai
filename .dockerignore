@@ -1,0 +1,12 @@
+.git*
+.claude/
+.env
+**/.env
+**/*.env
+.ci-venv/
+venv/
+.venv/
+scripts/.*
+db/*.db
+**/__pycache__
+**/*.pyc
