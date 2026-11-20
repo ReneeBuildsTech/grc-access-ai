@@ -220,7 +220,7 @@ Compliance controls: PCI DSS v4.0 Req 8.4.2 · NIST SP 800-53 IA-5 · SI-10 · A
 grc-access-ai generates structured, per-identity certification decisions with AI-rendered rationale and compliance citations. In a future iteration, this output feeds an **AI-assisted identity risk scoring layer** that:
 - Builds a **behavioral baseline per identity** — tracking certification outcome history, MFA drift frequency, and access scope changes over time
 - Produces **labeled training data** for a supervised classifier distinguishing legitimate access from stale or anomalous credential retention
-- Feeds the cross-project Athena layer, enabling SQL correlation of certification outcomes against Okta auth failures and IAM privilege escalation events
+- Would feed a cross-project Athena layer once one exists for this repo's output (nothing here writes to S3 or Athena today), enabling SQL correlation of certification outcomes against Okta auth failures and IAM privilege escalation events
 
 *Platform trajectory: GRC Engineering → Cloud Security Engineering → AI Security Engineering*
 
@@ -348,7 +348,7 @@ grc-access-ai/
 | Project | Repo | Relationship |
 |---|---|---|
 | grc-compliance-monitor | [ReneeBuildsTech/grc-compliance-monitor](https://github.com/ReneeBuildsTech/grc-compliance-monitor) | Consumes grc-access-ai identity baseline; extends with drift detection and MFA rotation enforcement |
-| iam-auditor-ai | [ReneeBuildsTech/iam-auditor-ai](https://github.com/ReneeBuildsTech/iam-auditor-ai) | Shares SNS topic and S3 data lake; IAM risk findings correlate with cert decisions in Athena |
+| iam-auditor-ai | [ReneeBuildsTech/iam-auditor-ai](https://github.com/ReneeBuildsTech/iam-auditor-ai) | Shares the okta-siem-alerts SNS topic. A joint Athena correlation of IAM risk findings with certification decisions is planned; this repo writes nothing to S3 or Athena today |
 
 - **Author:** [ReneeBuilds.com](https://reneebuilds.com)
 - **License:** [MIT](LICENSE.md)
